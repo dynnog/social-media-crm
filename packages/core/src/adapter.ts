@@ -1,4 +1,5 @@
 import { DomainError, PlatformMismatchError } from './errors.js';
+import { manualReplyUrl, replyCapabilityFor } from './reply-policy.js';
 import type {
   ConnectedAccount,
   FeedSourceType,
@@ -89,12 +90,18 @@ export class AuthExpiredError extends AdapterError {
 export class ReplyNotSupportedError extends AdapterError {
   override readonly code = 'REPLY_NOT_SUPPORTED';
 
-  constructor(
-    platform: Platform,
-    /** Where the user can reply by hand. */
-    readonly externalUrl: string,
-  ) {
-    super(platform, `${platform} does not allow replying to this post by API. Open ${externalUrl}`);
+  /** The post on its platform. */
+  readonly externalUrl: string;
+  /** Where the user can reply by hand. */
+  readonly manualReplyUrl: string;
+
+  constructor(post: UnifiedPost) {
+    super(
+      post.platform,
+      `${post.platform} does not allow replying to this post by API. Open ${post.externalUrl}`,
+    );
+    this.externalUrl = post.externalUrl;
+    this.manualReplyUrl = manualReplyUrl(post);
   }
 }
 
@@ -103,8 +110,12 @@ export function assertCanReply(account: ConnectedAccount, post: UnifiedPost): vo
   if (account.platform !== post.platform) {
     throw new PlatformMismatchError(account.platform, [post.platform]);
   }
-  if (post.replyCapability === 'deep_link_only') {
-    throw new ReplyNotSupportedError(post.platform, post.externalUrl);
+  // The source is checked too, so a mislabelled watchlist post is still refused.
+  if (
+    post.replyCapability === 'deep_link_only' ||
+    replyCapabilityFor(post.feedSourceType) === 'deep_link_only'
+  ) {
+    throw new ReplyNotSupportedError(post);
   }
 }
 

@@ -1,4 +1,4 @@
-import type { ConnectedAccount, Platform, ReplyCapability } from '../types.js';
+import type { ConnectedAccount, Platform } from '../types.js';
 import { MockAdapter, type PostFixture } from './mock-base.js';
 
 const MAYA = { handle: 'mayamakes', name: 'Maya Okafor' };
@@ -7,17 +7,6 @@ const DEV = { handle: 'devdispatch', name: 'Dev Dispatch' };
 /** Deterministic stand-in for the X API v2. Makes no network calls. */
 export class MockXAdapter extends MockAdapter {
   readonly platforms = ['x'] as const satisfies readonly Platform[];
-
-  /**
-   * Owner decision for Milestone 1: every source is `inline_api`. Since early
-   * 2026 X only accepts self-serve API replies when the post's author mentioned
-   * or quoted the replying account, so a live adapter on a self-serve plan would
-   * have to return `deep_link_only` for watchlist posts.
-   * See https://docs.x.com/updates/changelog
-   */
-  protected replyCapabilityFor(): ReplyCapability {
-    return 'inline_api';
-  }
 
   protected postUrl(_platform: Platform, authorHandle: string, postId: string): string {
     return `https://x.com/${authorHandle}/status/${postId}`;

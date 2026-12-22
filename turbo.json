@@ -6,11 +6,30 @@
       "dependsOn": ["^build"],
       "outputs": ["dist/**"]
     },
+    // Both write to .next, so they must not run at the same time.
+    "@social-crm/web#build": {
+      "dependsOn": ["^build", "typecheck"],
+      "env": ["NEXT_PUBLIC_API_URL"],
+      "outputs": [".next/**", "!.next/cache/**", "!.next/dev/**"]
+    },
     "typecheck": {
       "dependsOn": ["^build"]
     },
     "test": {
       "dependsOn": ["^build"]
+    },
+    "dev": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": [
+        "DATABASE_URL",
+        "USE_PGLITE",
+        "PGLITE_DATA_DIR",
+        "API_PORT",
+        "WEB_ORIGINS",
+        "NEXT_PUBLIC_API_URL"
+      ]
     }
   }
 }

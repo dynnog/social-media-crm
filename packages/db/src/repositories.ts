@@ -4,6 +4,7 @@ import {
   type CrmContact,
   type CrmContactHandle,
   type CursorPosition,
+  type FeedPost,
   type Repositories,
   type UnifiedComment,
   type UnifiedPost,
@@ -11,6 +12,7 @@ import {
 import {
   and,
   asc,
+  count,
   desc,
   eq,
   getTableColumns,
@@ -25,6 +27,7 @@ import {
   connectedAccounts,
   crmContactHandles,
   crmContacts,
+  metricSnapshots,
   unifiedComments,
   unifiedPosts,
 } from './schema.js';
@@ -106,6 +109,37 @@ export function createRepositories(db: CrmDatabase): Repositories {
     }));
   }
 
+  async function withEngagement(posts: UnifiedPost[]): Promise<FeedPost[]> {
+    if (posts.length === 0) return [];
+    const ids = posts.map((post) => post.id);
+    const [counts, snapshots] = await Promise.all([
+      db
+        .select({ postId: unifiedComments.postId, total: count() })
+        .from(unifiedComments)
+        .where(inArray(unifiedComments.postId, ids))
+        .groupBy(unifiedComments.postId),
+      db
+        .selectDistinctOn([metricSnapshots.postId], {
+          postId: metricSnapshots.postId,
+          likes: metricSnapshots.likes,
+          shares: metricSnapshots.shares,
+          views: metricSnapshots.views,
+        })
+        .from(metricSnapshots)
+        .where(inArray(metricSnapshots.postId, ids))
+        .orderBy(metricSnapshots.postId, desc(metricSnapshots.capturedAt)),
+    ]);
+    const countByPost = new Map(counts.map((row) => [row.postId, row.total]));
+    const metricsByPost = new Map(
+      snapshots.map(({ postId, ...metrics }) => [postId, metrics] as const),
+    );
+    return posts.map((post) => ({
+      ...post,
+      commentCount: countByPost.get(post.id) ?? 0,
+      metrics: metricsByPost.get(post.id) ?? null,
+    }));
+  }
+
   async function findContact(where: SQL | undefined): Promise<CrmContact | null> {
     const rows = await db.select().from(crmContacts).where(where).limit(1);
     const [contact] = await withHandles(rows);
@@ -114,6 +148,15 @@ export function createRepositories(db: CrmDatabase): Repositories {
 
   return {
     accounts: {
+      async list(userId) {
+        const rows = await db
+          .select()
+          .from(connectedAccounts)
+          .where(eq(connectedAccounts.userId, userId))
+          .orderBy(asc(connectedAccounts.platform), asc(connectedAccounts.handle));
+        return rows.map(toAccount);
+      },
+
       async find(userId, accountId) {
         const [row] = await db
           .select()
@@ -154,7 +197,7 @@ export function createRepositories(db: CrmDatabase): Repositories {
           )
           .orderBy(desc(unifiedPosts.publishedAt), desc(unifiedPosts.id))
           .limit(query.limit);
-        return rows.map(toPost);
+        return withEngagement(rows.map(toPost));
       },
     },
 

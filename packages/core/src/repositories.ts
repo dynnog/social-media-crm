@@ -3,6 +3,7 @@ import type {
   ConnectedAccount,
   CrmContact,
   CrmContactHandle,
+  FeedPost,
   FeedSourceType,
   Platform,
   UnifiedComment,
@@ -29,13 +30,15 @@ export interface FeedQuery extends PositionQuery {
 }
 
 export interface AccountRepository {
+  /** Ordered by platform, then handle. */
+  list(userId: string): Promise<ConnectedAccount[]>;
   find(userId: string, accountId: string): Promise<ConnectedAccount | null>;
 }
 
 export interface PostRepository {
   find(userId: string, postId: string): Promise<UnifiedPost | null>;
   /** Ordered by `(publishedAt DESC, id DESC)`. */
-  listFeed(query: FeedQuery): Promise<UnifiedPost[]>;
+  listFeed(query: FeedQuery): Promise<FeedPost[]>;
 }
 
 export interface CommentRepository {

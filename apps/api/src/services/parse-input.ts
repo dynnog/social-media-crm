@@ -4,7 +4,7 @@ import { z } from 'zod';
 /** Validates untrusted service input, reporting failures as a domain error. */
 export function parseInput<Schema extends z.ZodType>(
   schema: Schema,
-  input: z.input<Schema>,
+  input: unknown,
 ): z.output<Schema> {
   const result = schema.safeParse(input);
   if (!result.success) {

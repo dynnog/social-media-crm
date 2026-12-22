@@ -3,18 +3,19 @@ import {
   ACCOUNT_STATUSES,
   FEED_SOURCE_TYPES,
   MEDIA_TYPES,
-  META_PLATFORMS,
   PLATFORMS,
   REPLY_CAPABILITIES,
   type AiBriefing,
+  type CommentThread,
   type ConnectedAccount,
   type CrmContact,
-  type FeedSourceType,
+  type FeedPost,
   type MetricSnapshot,
-  type Platform,
+  type Page,
   type UnifiedComment,
   type UnifiedPost,
 } from './types.js';
+import { replyCapabilityFor } from './reply-policy.js';
 
 export const platformSchema = z.enum(PLATFORMS);
 export const feedSourceTypeSchema = z.enum(FEED_SOURCE_TYPES);
@@ -35,11 +36,6 @@ export const handleSchema = z
   .toLowerCase()
   .overwrite((value) => value.replace(/^@/, ''))
   .refine((value) => /^[^\s@]{1,100}$/.test(value), 'Invalid handle');
-
-/** Meta's official APIs expose watchlist (Business Discovery) posts read-only. */
-export function isMetaWatchlist(platform: Platform, source: FeedSourceType): boolean {
-  return source === 'watchlist' && META_PLATFORMS.some((meta) => meta === platform);
-}
 
 export const connectedAccountSchema = z.object({
   id,
@@ -88,8 +84,8 @@ export const unifiedPostSchema = z
   .refine(
     (post) =>
       post.replyCapability === 'deep_link_only' ||
-      !isMetaWatchlist(post.platform, post.feedSourceType),
-    { path: ['replyCapability'], message: 'Meta watchlist posts must be deep_link_only' },
+      replyCapabilityFor(post.feedSourceType) === 'inline_api',
+    { path: ['replyCapability'], message: 'Watchlist posts must be deep_link_only' },
   ) satisfies z.ZodType<UnifiedPost>;
 
 export const unifiedCommentSchema = z.object({
@@ -106,6 +102,11 @@ export const unifiedCommentSchema = z.object({
 }) satisfies z.ZodType<UnifiedComment>;
 
 const count = z.int().nonnegative().nullable();
+
+export const feedPostSchema = unifiedPostSchema.safeExtend({
+  commentCount: z.int().nonnegative(),
+  metrics: z.object({ likes: count, shares: count, views: count }).nullable(),
+}) satisfies z.ZodType<FeedPost>;
 
 export const metricSnapshotSchema = z.object({
   id,
@@ -135,12 +136,47 @@ export const aiBriefingSchema = z
     message: 'periodEnd must not be before periodStart',
   }) satisfies z.ZodType<AiBriefing>;
 
+// --- Service results, so clients can check what they receive. ---
+
+const nextCursor = z.string().nullable();
+
+export const feedPageSchema = z.object({
+  items: z.array(feedPostSchema),
+  nextCursor,
+}) satisfies z.ZodType<Page<FeedPost>>;
+
+export const commentThreadSchema = z.object({
+  items: z.array(unifiedCommentSchema),
+  nextCursor,
+  reply: z.object({
+    capability: replyCapabilitySchema,
+    connectedAccountId: id,
+    externalUrl: webUrl,
+    manualReplyUrl: webUrl,
+  }),
+}) satisfies z.ZodType<CommentThread>;
+
+/** Body of every failed HTTP response. */
+export const apiErrorSchema = z.object({
+  error: z.object({
+    code: z.string(),
+    message: z.string(),
+    /** Present when the reply has to be made on the platform itself. */
+    externalUrl: webUrl.optional(),
+    manualReplyUrl: webUrl.optional(),
+  }),
+});
+export type ApiErrorBody = z.infer<typeof apiErrorSchema>;
+
 // --- Service inputs. Plain JSON in, so REST routes and MCP tools can share them. ---
 
 const pageInput = {
   limit: z.int().min(1).max(100).default(25),
   cursor: z.string().min(1).nullish(),
 };
+
+export const listAccountsInputSchema = z.object({ userId: id });
+export type ListAccountsInput = z.input<typeof listAccountsInputSchema>;
 
 export const listFeedInputSchema = z.object({
   userId: id,

@@ -1,4 +1,3 @@
-import { PGlite } from '@electric-sql/pglite';
 import {
   ConflictError,
   createAdapterRegistry,
@@ -16,14 +15,13 @@ import {
 } from '@social-crm/core';
 import {
   createRepositories,
-  migrationsFolder,
+  openLocalDatabase,
   schema,
   SEED_ACCOUNTS,
   SEED_USER_ID,
   seedDatabase,
+  type DatabaseConnection,
 } from '@social-crm/db';
-import { drizzle } from 'drizzle-orm/pglite';
-import { migrate } from 'drizzle-orm/pglite/migrator';
 import {
   afterAll,
   beforeAll,
@@ -40,14 +38,14 @@ const OTHER_USER_ID = stableId('user', 'other');
 const OTHER_ACCOUNT_ID = stableId('account', 'x', 'other');
 const MISSING_ID = stableId('post', 'missing');
 
-const pglite = new PGlite();
-const db = drizzle(pglite, { schema });
+let connection: DatabaseConnection;
 let services: Services;
 let metaReply: MockInstance<MockMetaAdapter['postReply']>;
 let xReply: MockInstance<MockXAdapter['postReply']>;
 
 beforeAll(async () => {
-  await migrate(db, { migrationsFolder });
+  connection = await openLocalDatabase();
+  const { db } = connection;
   await seedDatabase(db);
   await db
     .insert(schema.users)
@@ -61,7 +59,7 @@ beforeAll(async () => {
     displayName: 'Other',
   });
 });
-afterAll(() => pglite.close());
+afterAll(() => connection.close());
 
 beforeEach(() => {
   const meta = new MockMetaAdapter();
@@ -69,7 +67,7 @@ beforeEach(() => {
   metaReply = vi.spyOn(meta, 'postReply');
   xReply = vi.spyOn(x, 'postReply');
   services = createServices({
-    repositories: createRepositories(db),
+    repositories: createRepositories(connection.db),
     adapters: createAdapterRegistry([meta, x]),
   });
 });
@@ -101,6 +99,14 @@ async function findPost(
   if (!post) throw new Error(`No ${feedSourceType} post for ${connectedAccountId}`);
   return post;
 }
+
+it('AccountService lists only the user\'s own accounts', async () => {
+  const mine = await services.accounts.listAccounts({ userId: SEED_USER_ID });
+  expect(mine).toHaveLength(Object.keys(SEED_ACCOUNTS).length);
+  expect(mine).toEqual(expect.arrayContaining(Object.values(SEED_ACCOUNTS)));
+  const theirs = await services.accounts.listAccounts({ userId: OTHER_USER_ID });
+  expect(theirs.map((account) => account.id)).toEqual([OTHER_ACCOUNT_ID]);
+});
 
 describe('FeedService', () => {
   it('merges every platform, ordered by time then id, both descending', async () => {
@@ -181,11 +187,11 @@ describe('CommentService', () => {
     ['instagramStudio', 'mention'],
     ['threads', 'owned'],
     ['xMain', 'mention'],
-    ['xBuilds', 'watchlist'],
+    ['xBuilds', 'owned'],
   ] as const)('sends and stores a reply from %s to a %s post', async (key, source) => {
     const account = SEED_ACCOUNTS[key];
     const post = await findPost(account.id, source);
-    const reply = await services.comments.reply({
+    const reply = await services.comments.replyToPost({
       userId: SEED_USER_ID,
       connectedAccountId: account.id,
       postId: post.id,
@@ -221,17 +227,17 @@ describe('CommentService', () => {
       body: 'Good question',
     };
 
-    const reply = await services.comments.reply({ ...input, postId: post.id });
+    const reply = await services.comments.replyToPost({ ...input, postId: post.id });
     expect(reply.parentCommentId).toBe(parentCommentId);
     await expect(
-      services.comments.reply({ ...input, postId: other.id }),
+      services.comments.replyToPost({ ...input, postId: other.id }),
     ).rejects.toBeInstanceOf(NotFoundError);
   });
 
   it('rejects an account from another platform before contacting any platform', async () => {
     const post = await findPost(SEED_ACCOUNTS.instagramMain.id, 'owned');
     await expect(
-      services.comments.reply({
+      services.comments.replyToPost({
         userId: SEED_USER_ID,
         connectedAccountId: SEED_ACCOUNTS.xMain.id,
         postId: post.id,
@@ -242,10 +248,13 @@ describe('CommentService', () => {
     expect(xReply).not.toHaveBeenCalled();
   });
 
-  it('rejects a link-only post with its URL before contacting the platform', async () => {
-    const account = SEED_ACCOUNTS.instagramMain;
+  it.each([
+    'instagramMain',
+    'xMain',
+  ] as const)('rejects a link-only post on %s before contacting the platform', async (key) => {
+    const account = SEED_ACCOUNTS[key];
     const post = await findPost(account.id, 'watchlist');
-    const attempt = services.comments.reply({
+    const attempt = services.comments.replyToPost({
       userId: SEED_USER_ID,
       connectedAccountId: account.id,
       postId: post.id,
@@ -254,6 +263,7 @@ describe('CommentService', () => {
     await expect(attempt).rejects.toBeInstanceOf(ReplyNotSupportedError);
     await expect(attempt).rejects.toMatchObject({ externalUrl: post.externalUrl });
     expect(metaReply).not.toHaveBeenCalled();
+    expect(xReply).not.toHaveBeenCalled();
   });
 
   it("hides other users' posts and accounts", async () => {
@@ -263,7 +273,7 @@ describe('CommentService', () => {
       services.comments.listComments({ userId: OTHER_USER_ID, postId: post.id }),
     ).rejects.toMatchObject({ code: 'NOT_FOUND', entity: 'post' });
     await expect(
-      services.comments.reply({
+      services.comments.replyToPost({
         userId: OTHER_USER_ID,
         connectedAccountId: OTHER_ACCOUNT_ID,
         postId: post.id,
@@ -271,7 +281,7 @@ describe('CommentService', () => {
       }),
     ).rejects.toMatchObject({ code: 'NOT_FOUND', entity: 'post' });
     await expect(
-      services.comments.reply({
+      services.comments.replyToPost({
         userId: SEED_USER_ID,
         connectedAccountId: OTHER_ACCOUNT_ID,
         postId: post.id,
@@ -284,10 +294,10 @@ describe('CommentService', () => {
   it('rejects blank replies and unknown posts', async () => {
     const base = { userId: SEED_USER_ID, connectedAccountId: SEED_ACCOUNTS.xMain.id };
     await expect(
-      services.comments.reply({ ...base, postId: MISSING_ID, body: '  ' }),
+      services.comments.replyToPost({ ...base, postId: MISSING_ID, body: '  ' }),
     ).rejects.toBeInstanceOf(ValidationError);
     await expect(
-      services.comments.reply({ ...base, postId: MISSING_ID, body: 'Hi' }),
+      services.comments.replyToPost({ ...base, postId: MISSING_ID, body: 'Hi' }),
     ).rejects.toBeInstanceOf(NotFoundError);
   });
 });

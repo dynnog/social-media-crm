@@ -76,6 +76,20 @@ export interface UnifiedPost {
   publishedAt: IsoTimestamp;
 }
 
+/** Latest engagement counts. `null` means the platform did not report the metric. */
+export interface PostMetrics {
+  likes: number | null;
+  shares: number | null;
+  views: number | null;
+}
+
+/** A post as shown in the feed. */
+export interface FeedPost extends UnifiedPost {
+  /** Comments stored here, including the user's own replies. */
+  commentCount: number;
+  metrics: PostMetrics | null;
+}
+
 export interface UnifiedComment {
   id: string;
   postId: string;
@@ -125,4 +139,18 @@ export interface Page<T> {
   items: T[];
   /** Pass back as `cursor` to get the next page. `null` on the last page. */
   nextCursor: string | null;
+}
+
+export interface ReplyOptions {
+  capability: ReplyCapability;
+  /** The account that replies to this post are sent from. */
+  connectedAccountId: string;
+  /** The post on its platform. */
+  externalUrl: string;
+  /** Where to reply by hand: X's reply composer, or the post itself elsewhere. */
+  manualReplyUrl: string;
+}
+
+export interface CommentThread extends Page<UnifiedComment> {
+  reply: ReplyOptions;
 }

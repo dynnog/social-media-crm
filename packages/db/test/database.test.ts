@@ -1,7 +1,9 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
-import { stableId } from '@social-crm/core';
+import { replyCapabilityFor, stableId } from '@social-crm/core';
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
@@ -12,6 +14,7 @@ import {
   createDatabase,
   createRepositories,
   migrationsFolder,
+  openLocalDatabase,
   schema,
   SEED_ACCOUNTS,
   SEED_USER_ID,
@@ -83,6 +86,17 @@ describe('migrated and seeded database', () => {
     expect(comments.some((c) => c.parentCommentId !== null)).toBe(true);
   });
 
+  it('marks watchlist posts link-only on every platform, repairing older rows', async () => {
+    await db
+      .update(schema.unifiedPosts)
+      .set({ replyCapability: 'inline_api' })
+      .where(eq(schema.unifiedPosts.platform, 'x'));
+    await seedDatabase(db);
+    for (const post of await db.select().from(schema.unifiedPosts)) {
+      expect(post.replyCapability).toBe(replyCapabilityFor(post.feedSourceType));
+    }
+  });
+
   it('is idempotent and keeps edits made since the last seed', async () => {
     const contactId = stableId('contact', SEED_USER_ID, 'maya');
     await db
@@ -141,6 +155,25 @@ describe('migrated and seeded database', () => {
     });
     expect(await violatedConstraint(insert)).toBe('unified_comments_parent_fk');
   });
+});
+
+it('keeps local data between restarts', async () => {
+  const parent = mkdtempSync(join(tmpdir(), 'social-crm-'));
+  const dataDir = join(parent, 'nested', 'pglite');
+  try {
+    const first = await openLocalDatabase(dataDir);
+    await seedDatabase(first.db);
+    await first.db.insert(schema.users).values({ email: 'kept@example.com', displayName: 'Kept' });
+    const before = await countRows(first.db);
+    await first.close();
+
+    const second = await openLocalDatabase(dataDir);
+    await seedDatabase(second.db);
+    expect(await countRows(second.db)).toEqual(before);
+    await second.close();
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
 });
 
 it('works through the production postgres-js client', async () => {

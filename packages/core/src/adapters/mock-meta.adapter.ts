@@ -1,11 +1,9 @@
-import { ReplyNotSupportedError, type PostReplyRequest } from '../adapter.js';
+import { assertCanReply, type PostReplyRequest } from '../adapter.js';
 import { ValidationError } from '../errors.js';
 import {
   META_PLATFORMS,
   type ConnectedAccount,
-  type FeedSourceType,
   type Platform,
-  type ReplyCapability,
   type UnifiedComment,
 } from '../types.js';
 import { MockAdapter, type PostFixture } from './mock-base.js';
@@ -30,22 +28,13 @@ export class MockMetaAdapter extends MockAdapter {
     request: PostReplyRequest,
   ): Promise<UnifiedComment> {
     const { post } = request;
-    if (account.platform === post.platform) {
-      // Decided from the source, so a mislabelled watchlist post is refused too.
-      if (this.replyCapabilityFor(post.feedSourceType) === 'deep_link_only') {
-        throw new ReplyNotSupportedError(post.platform, post.externalUrl);
-      }
-      if (account.id !== post.connectedAccountId) {
-        throw new ValidationError(
-          `${post.platform} replies must come from the account the post was fetched through`,
-        );
-      }
+    assertCanReply(account, post);
+    if (account.id !== post.connectedAccountId) {
+      throw new ValidationError(
+        `${post.platform} replies must come from the account the post was fetched through`,
+      );
     }
     return super.postReply(account, request);
-  }
-
-  protected replyCapabilityFor(source: FeedSourceType): ReplyCapability {
-    return source === 'watchlist' ? 'deep_link_only' : 'inline_api';
   }
 
   protected postUrl(platform: Platform, authorHandle: string, postId: string): string {

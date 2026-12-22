@@ -14,6 +14,7 @@ import {
   type UnifiedComment,
   type UnifiedPost,
 } from '@social-crm/core';
+import { sql } from 'drizzle-orm';
 import { createDatabase, type CrmDatabase } from './client.js';
 import {
   connectedAccounts,
@@ -92,7 +93,8 @@ async function collect<T>(fetchPage: (cursor: string | null) => Promise<Page<T>>
 
 /**
  * Fills the database with demo data from the mock adapters. Ids are derived from
- * natural keys and existing rows are left alone, so running it again adds nothing.
+ * natural keys, so running it again adds nothing and keeps the user's own edits. Only
+ * the platform's reply rules are refreshed on existing posts.
  */
 export async function seedDatabase(db: CrmDatabase): Promise<void> {
   const adapters = createAdapterRegistry([new MockMetaAdapter(), new MockXAdapter()]);
@@ -160,7 +162,10 @@ export async function seedDatabase(db: CrmDatabase): Promise<void> {
     await tx
       .insert(unifiedPosts)
       .values(posts.map((post) => ({ ...post, publishedAt: new Date(post.publishedAt) })))
-      .onConflictDoNothing();
+      .onConflictDoUpdate({
+        target: [unifiedPosts.connectedAccountId, unifiedPosts.platformPostId],
+        set: { replyCapability: sql`excluded.reply_capability` },
+      });
     await tx
       .insert(unifiedComments)
       .values(

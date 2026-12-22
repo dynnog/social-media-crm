@@ -19,16 +19,16 @@
     "db:seed": "tsx --conditions=@social-crm/source --env-file-if-exists=../../.env src/seed.ts"
   },
   "dependencies": {
+    "@electric-sql/pglite": "catalog:",
     "@social-crm/core": "workspace:*",
     "drizzle-orm": "catalog:",
     "postgres": "^3.4.11"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "catalog:",
     "@electric-sql/pglite-socket": "0.3.4",
     "@types/node": "catalog:",
     "drizzle-kit": "^0.31.11",
-    "tsx": "^4.23.16",
+    "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }

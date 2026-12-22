@@ -2,12 +2,15 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
 import {
   aiBriefingSchema,
+  commentThreadSchema,
   connectedAccountSchema,
   createContactInputSchema,
   crmContactSchema,
+  feedPageSchema,
   findContactByHandleInputSchema,
   getContactInputSchema,
   handleSchema,
+  listAccountsInputSchema,
   listCommentsInputSchema,
   listContactsInputSchema,
   listFeedInputSchema,
@@ -18,8 +21,10 @@ import {
   unifiedCommentSchema,
   unifiedPostSchema,
   type AiBriefing,
+  type CommentThread,
   type ConnectedAccount,
   type CrmContact,
+  type FeedPost,
   type MetricSnapshot,
   type UnifiedComment,
   type UnifiedPost,
@@ -76,6 +81,8 @@ it('keeps every schema identical to its domain type', () => {
   expectTypeOf<z.output<typeof unifiedCommentSchema>>().toEqualTypeOf<UnifiedComment>();
   expectTypeOf<z.output<typeof metricSnapshotSchema>>().toEqualTypeOf<MetricSnapshot>();
   expectTypeOf<z.output<typeof aiBriefingSchema>>().toEqualTypeOf<AiBriefing>();
+  expectTypeOf<z.output<typeof feedPageSchema>['items'][number]>().toEqualTypeOf<FeedPost>();
+  expectTypeOf<z.output<typeof commentThreadSchema>>().toEqualTypeOf<CommentThread>();
 });
 
 describe('UnifiedPost', () => {
@@ -106,11 +113,13 @@ describe('UnifiedPost', () => {
     expect(unifiedPostSchema.safeParse({ ...post, ...change }).success).toBe(false);
   });
 
-  it.each(['instagram', 'facebook', 'threads'] as const)(
+  it.each(['instagram', 'facebook', 'threads', 'x'] as const)(
     'rejects an inline-replyable %s watchlist post',
     (platform) => {
       const watchlist = { ...post, platform, feedSourceType: 'watchlist' };
       expect(unifiedPostSchema.safeParse(watchlist).success).toBe(false);
+      const inFeed = { ...watchlist, commentCount: 0, metrics: null };
+      expect(feedPageSchema.safeParse({ items: [inFeed], nextCursor: null }).success).toBe(false);
       expect(
         unifiedPostSchema.safeParse({ ...watchlist, replyCapability: 'deep_link_only' }).success,
       ).toBe(true);
@@ -161,6 +170,7 @@ describe('CrmContact', () => {
 
 it('describes every service input as JSON Schema, as MCP tools require', () => {
   for (const schema of [
+    listAccountsInputSchema,
     listFeedInputSchema,
     listCommentsInputSchema,
     replyInputSchema,

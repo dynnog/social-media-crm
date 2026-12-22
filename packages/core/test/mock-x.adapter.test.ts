@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   AdapterError,
+  buildXReplyIntentUrl,
   createAdapterRegistry,
   DomainError,
   FEED_SOURCE_TYPES,
   MockMetaAdapter,
   MockXAdapter,
   RateLimitError,
+  ReplyNotSupportedError,
   unifiedCommentSchema,
   unifiedPostSchema,
 } from '../src/index.js';
@@ -16,7 +18,7 @@ const main = makeAccount('x', 'x_1');
 const builds = makeAccount('x', 'x_2');
 
 describe('MockXAdapter', () => {
-  it.each(FEED_SOURCE_TYPES)('fetches %s posts and replies inline', async (sourceType) => {
+  it.each(['owned', 'mention'] as const)('fetches %s posts and replies inline', async (sourceType) => {
     const adapter = new MockXAdapter();
     const { items } = await adapter.fetchPosts(main, { sourceType, limit: 10 });
     expect(items.length).toBeGreaterThan(0);
@@ -32,6 +34,36 @@ describe('MockXAdapter', () => {
       expect(unifiedCommentSchema.parse(reply)).toEqual(reply);
       expect(reply).toMatchObject({ postId: post.id, authorHandle: main.handle, isOwn: true });
     }
+  });
+
+  it('links out for watchlist posts and refuses to reply, even if mislabelled', async () => {
+    const adapter = new MockXAdapter();
+    const { items } = await adapter.fetchPosts(main, { sourceType: 'watchlist', limit: 10 });
+    expect(items.length).toBeGreaterThan(0);
+
+    for (const post of items) {
+      expect(unifiedPostSchema.parse(post)).toEqual(post);
+      expect(post.replyCapability).toBe('deep_link_only');
+      for (const attempted of [post, { ...post, replyCapability: 'inline_api' as const }]) {
+        const attempt = adapter.postReply(main, { post: attempted, body: 'Hi' });
+        await expect(attempt).rejects.toBeInstanceOf(ReplyNotSupportedError);
+        await expect(attempt).rejects.toMatchObject({
+          externalUrl: post.externalUrl,
+          manualReplyUrl: buildXReplyIntentUrl(post.platformPostId),
+        });
+      }
+      expect((await adapter.fetchComments(main, post, { limit: 50 })).items).toHaveLength(1);
+    }
+  });
+
+  it('stamps replies with the given clock', async () => {
+    const now = new Date('2026-06-01T10:00:00.000Z');
+    const adapter = new MockXAdapter({ now: () => now });
+    const { items } = await adapter.fetchPosts(main, { sourceType: 'owned', limit: 1 });
+    const post = items[0];
+    if (!post) throw new Error('No owned fixture');
+    const reply = await adapter.postReply(main, { post, body: 'Now' });
+    expect(reply.publishedAt).toBe(now.toISOString());
   });
 
   it('keeps accounts apart, even when both watch the same post', async () => {

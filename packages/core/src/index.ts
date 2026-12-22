@@ -1,10 +1,11 @@
 export * from './types.js';
+export * from './reply-policy.js';
 export * from './schemas.js';
 export * from './errors.js';
 export * from './ids.js';
 export * from './pagination.js';
 export * from './adapter.js';
 export * from './repositories.js';
-export { MOCK_NOW } from './adapters/mock-base.js';
+export { MOCK_NOW, type MockAdapterOptions } from './adapters/mock-base.js';
 export { MockMetaAdapter } from './adapters/mock-meta.adapter.js';
 export { MockXAdapter } from './adapters/mock-x.adapter.js';

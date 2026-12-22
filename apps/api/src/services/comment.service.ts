@@ -2,14 +2,15 @@ import {
   assertCanReply,
   decodeCursor,
   listCommentsInputSchema,
+  manualReplyUrl,
   NotFoundError,
   replyInputSchema,
   toPage,
   type AccountRepository,
   type AdapterRegistry,
   type CommentRepository,
+  type CommentThread,
   type ListCommentsInput,
-  type Page,
   type PostRepository,
   type ReplyInput,
   type UnifiedComment,
@@ -17,8 +18,11 @@ import {
 import { parseInput } from './parse-input.js';
 
 export interface CommentService {
-  /** Stored comments on a post, oldest first. Nesting is given by `parentCommentId`. */
-  listComments(input: ListCommentsInput): Promise<Page<UnifiedComment>>;
+  /**
+   * Stored comments on a post, oldest first, and how the post can be answered.
+   * Nesting is given by `parentCommentId`.
+   */
+  listComments(input: ListCommentsInput): Promise<CommentThread>;
 
   /**
    * Publishes a reply from the chosen account and stores it. Rejects before
@@ -26,7 +30,7 @@ export interface CommentService {
    * another platform, or `ReplyNotSupportedError` (which carries the post's
    * `externalUrl`) if the post can only be answered on the platform itself.
    */
-  reply(input: ReplyInput): Promise<UnifiedComment>;
+  replyToPost(input: ReplyInput): Promise<UnifiedComment>;
 }
 
 export function createCommentService(deps: {
@@ -39,12 +43,21 @@ export function createCommentService(deps: {
     async listComments(input) {
       const { userId, postId, limit, cursor } = parseInput(listCommentsInputSchema, input);
       const after = decodeCursor(cursor);
-      if (!(await deps.posts.find(userId, postId))) throw new NotFoundError('post', postId);
+      const post = await deps.posts.find(userId, postId);
+      if (!post) throw new NotFoundError('post', postId);
       const rows = await deps.comments.listForPost({ userId, postId, after, limit: limit + 1 });
-      return toPage(rows, limit, (row) => ({ timestamp: row.publishedAt, id: row.id }));
+      return {
+        ...toPage(rows, limit, (row) => ({ timestamp: row.publishedAt, id: row.id })),
+        reply: {
+          capability: post.replyCapability,
+          connectedAccountId: post.connectedAccountId,
+          externalUrl: post.externalUrl,
+          manualReplyUrl: manualReplyUrl(post),
+        },
+      };
     },
 
-    async reply(input) {
+    async replyToPost(input) {
       const { userId, connectedAccountId, postId, parentCommentId, body } = parseInput(
         replyInputSchema,
         input,

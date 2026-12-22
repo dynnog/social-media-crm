@@ -1,0 +1,146 @@
+import { manualReplyUrl, type ConnectedAccount, type FeedPost } from '@social-crm/core';
+import { useState } from 'react';
+import { ApiError } from '../lib/api-client';
+import { PLATFORM_LABELS } from '../lib/labels';
+import { useReply } from '../lib/queries';
+import { Button, PRIMARY_BUTTON } from './ui';
+
+const TEXTAREA =
+  'mt-2 block w-full resize-y rounded-lg border border-line bg-canvas p-3 text-base sm:text-sm';
+
+function describeFailure(error: Error): string {
+  // Without an answer there is no way to tell whether the reply went out.
+  return error instanceof ApiError && error.code === 'UNREACHABLE'
+    ? "Couldn't reach the API, so your reply may not have been sent. Check the comments before trying again."
+    : `Your reply wasn't sent. ${error.message}`;
+}
+
+export function InlineReply({
+  post,
+  account,
+  draft,
+  onDraftChange,
+}: {
+  post: FeedPost;
+  account: ConnectedAccount | undefined;
+  draft: string;
+  onDraftChange: (draft: string) => void;
+}) {
+  const reply = useReply(post, () => onDraftChange(''));
+  const platform = PLATFORM_LABELS[post.platform];
+
+  // Never send without showing who it will be from.
+  if (!account) {
+    return (
+      <p className="text-sm text-muted">
+        The {platform} account for this post is no longer connected, so you can't reply here.
+      </p>
+    );
+  }
+
+  const canSend = draft.trim() !== '' && !reply.isPending;
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (canSend) reply.mutate(draft.trim());
+      }}
+    >
+      {reply.isError && (
+        <p role="alert" className="mb-3 rounded-lg border border-danger p-3 text-sm text-danger">
+          {describeFailure(reply.error)}
+        </p>
+      )}
+      <label htmlFor="reply" className="text-sm">
+        Replying as <strong>@{account.handle}</strong> on {platform}
+      </label>
+      <textarea
+        id="reply"
+        rows={3}
+        value={draft}
+        // Read-only while sending, so nothing typed meanwhile is cleared on success.
+        readOnly={reply.isPending}
+        onChange={(event) => {
+          if (!reply.isIdle) reply.reset();
+          onDraftChange(event.target.value);
+        }}
+        className={TEXTAREA}
+      />
+      <div className="mt-3 flex items-center justify-between gap-3">
+        <p role="status" className="text-sm text-muted">
+          {reply.isSuccess && 'Reply sent'}
+        </p>
+        <Button type="submit" variant="primary" disabled={!canSend}>
+          {reply.isPending ? 'Sending…' : 'Send reply'}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+export function ManualReply({
+  post,
+  draft,
+  onDraftChange,
+}: {
+  post: FeedPost;
+  draft: string;
+  onDraftChange: (draft: string) => void;
+}) {
+  const [copyResult, setCopyResult] = useState('');
+  const platform = PLATFORM_LABELS[post.platform];
+  const draftTravelsInLink = post.platform === 'x';
+
+  const copyDraft = async () => {
+    try {
+      await navigator.clipboard.writeText(draft);
+      setCopyResult('Draft copied');
+    } catch {
+      setCopyResult("Couldn't copy. Select the text and copy it yourself.");
+    }
+  };
+
+  return (
+    <div>
+      <p className="text-sm text-muted">
+        {draftTravelsInLink
+          ? 'X only accepts replies from apps when the author has mentioned or quoted you. You can write a draft here and finish it on X.'
+          : `${platform} doesn't let apps reply to posts from accounts you watch. You can write a draft here, copy it and paste it on ${platform}.`}
+      </p>
+      <label htmlFor="draft" className="mt-3 block text-sm font-semibold">
+        Draft (optional)
+      </label>
+      <textarea
+        id="draft"
+        rows={3}
+        value={draft}
+        onChange={(event) => {
+          setCopyResult('');
+          onDraftChange(event.target.value);
+        }}
+        className={TEXTAREA}
+      />
+      <p className="mt-2 text-xs text-muted">
+        You'll reply as whichever account is signed in to {platform} in your browser.
+      </p>
+      <div className="mt-3 flex flex-wrap items-center justify-end gap-3">
+        <p role="status" className="mr-auto text-sm text-muted">
+          {copyResult}
+        </p>
+        {!draftTravelsInLink && (
+          <Button disabled={draft.trim() === ''} onClick={() => void copyDraft()}>
+            Copy draft
+          </Button>
+        )}
+        <a
+          href={manualReplyUrl(post, draft)}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={PRIMARY_BUTTON}
+        >
+          Open in {platform}
+        </a>
+      </div>
+    </div>
+  );
+}

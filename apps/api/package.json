@@ -13,17 +13,19 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "dev": "tsx watch --conditions=@social-crm/source --env-file-if-exists=../../.env src/dev.ts"
   },
   "dependencies": {
+    "@fastify/cors": "^11.4.3",
     "@social-crm/core": "workspace:*",
+    "@social-crm/db": "workspace:*",
+    "fastify": "^5.12.10",
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "catalog:",
-    "@social-crm/db": "workspace:*",
     "@types/node": "catalog:",
-    "drizzle-orm": "catalog:",
+    "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }

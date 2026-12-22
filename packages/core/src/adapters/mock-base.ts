@@ -8,6 +8,7 @@ import {
 import { NotFoundError, PlatformMismatchError } from '../errors.js';
 import { stableId } from '../ids.js';
 import { paginateInMemory, type CursorPosition } from '../pagination.js';
+import { replyCapabilityFor } from '../reply-policy.js';
 import type {
   ConnectedAccount,
   FeedSourceType,
@@ -16,12 +17,11 @@ import type {
   MetricSnapshot,
   Page,
   Platform,
-  ReplyCapability,
   UnifiedComment,
   UnifiedPost,
 } from '../types.js';
 
-/** The mocks' fixed clock. Nothing in them reads real time or randomness. */
+/** The mocks' fixed clock. By default nothing in them reads real time or randomness. */
 export const MOCK_NOW: IsoTimestamp = '2026-01-15T12:00:00.000Z';
 
 export interface MockAuthor {
@@ -49,6 +49,11 @@ export interface PostFixture {
   comments?: readonly CommentFixture[];
 }
 
+export interface MockAdapterOptions {
+  /** Clock for sent replies. Defaults to one minute after another from `MOCK_NOW`. */
+  now?: () => Date;
+}
+
 const minutesFrom = (base: IsoTimestamp, minutes: number): IsoTimestamp =>
   new Date(Date.parse(base) + minutes * 60_000).toISOString();
 
@@ -63,9 +68,13 @@ export abstract class MockAdapter implements PlatformAdapter {
 
   /** Replies sent through this instance, so a later fetch returns them. */
   readonly #sentReplies: UnifiedComment[] = [];
+  readonly #now: (() => Date) | undefined;
+
+  constructor(options: MockAdapterOptions = {}) {
+    this.#now = options.now;
+  }
 
   protected abstract fixturesFor(account: ConnectedAccount): readonly PostFixture[];
-  protected abstract replyCapabilityFor(source: FeedSourceType): ReplyCapability;
   protected abstract postUrl(platform: Platform, authorHandle: string, postId: string): string;
 
   async fetchPosts(
@@ -101,8 +110,9 @@ export abstract class MockAdapter implements PlatformAdapter {
       throw new NotFoundError('comment', parentComment.id);
     }
     const sequence = this.#sentReplies.length + 1;
-    // The body is in the id so that a restarted mock does not reuse the id of a stored reply.
-    const platformCommentId = `mock_reply_${stableId('comment', account.id, post.id, parentComment?.id ?? '', body, String(sequence))}`;
+    const publishedAt = this.#now?.().toISOString() ?? minutesFrom(MOCK_NOW, sequence);
+    // Time and body are in the id so a restarted mock does not reuse the id of a stored reply.
+    const platformCommentId = `mock_reply_${stableId('comment', account.id, post.id, parentComment?.id ?? '', body, publishedAt, String(sequence))}`;
     const reply: UnifiedComment = {
       id: stableId('comment', post.id, platformCommentId),
       postId: post.id,
@@ -113,7 +123,7 @@ export abstract class MockAdapter implements PlatformAdapter {
       authorHandle: account.handle,
       authorDisplayName: account.displayName,
       isOwn: true,
-      publishedAt: minutesFrom(MOCK_NOW, sequence),
+      publishedAt,
     };
     this.#sentReplies.push(reply);
     return reply;
@@ -167,7 +177,7 @@ export abstract class MockAdapter implements PlatformAdapter {
       platform: account.platform,
       platformPostId,
       feedSourceType: fixture.source,
-      replyCapability: this.replyCapabilityFor(fixture.source),
+      replyCapability: replyCapabilityFor(fixture.source),
       externalUrl: this.postUrl(account.platform, author.handle, platformPostId),
       mediaType: fixture.mediaType,
       mediaUrls:
