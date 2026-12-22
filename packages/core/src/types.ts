@@ -1,0 +1,128 @@
+/**
+ * Core domain types. Everything here is JSON-safe (timestamps are strings, not
+ * `Date`) so the same shapes can cross HTTP, MCP and IPC boundaries unchanged.
+ */
+
+/** `youtube` and `twitch` are reserved: valid data, but no adapter exists yet. */
+export const PLATFORMS = ['instagram', 'facebook', 'threads', 'x', 'youtube', 'twitch'] as const;
+export type Platform = (typeof PLATFORMS)[number];
+
+export const META_PLATFORMS = [
+  'instagram',
+  'facebook',
+  'threads',
+] as const satisfies readonly Platform[];
+
+export const FEED_SOURCE_TYPES = ['owned', 'mention', 'watchlist'] as const;
+export type FeedSourceType = (typeof FEED_SOURCE_TYPES)[number];
+
+export const MEDIA_TYPES = ['text', 'image', 'carousel', 'video', 'short', 'livestream'] as const;
+export type MediaType = (typeof MEDIA_TYPES)[number];
+
+export const REPLY_CAPABILITIES = ['inline_api', 'deep_link_only'] as const;
+export type ReplyCapability = (typeof REPLY_CAPABILITIES)[number];
+
+export const ACCOUNT_STATUSES = ['active', 'expired', 'revoked'] as const;
+export type AccountStatus = (typeof ACCOUNT_STATUSES)[number];
+
+/** UTC ISO-8601 with exactly three fractional digits, so string order is time order. */
+export type IsoTimestamp = string;
+
+/** A social account the user connected. Tokens are deliberately not part of this type. */
+export interface ConnectedAccount {
+  id: string;
+  userId: string;
+  platform: Platform;
+  platformAccountId: string;
+  handle: string;
+  displayName: string;
+  status: AccountStatus;
+  tokenExpiresAt: IsoTimestamp | null;
+}
+
+export interface CrmContactHandle {
+  platform: Platform;
+  /** Lowercase, without a leading `@`. */
+  handle: string;
+}
+
+export interface CrmContact {
+  id: string;
+  userId: string;
+  displayName: string;
+  notes: string;
+  tags: string[];
+  handles: CrmContactHandle[];
+  createdAt: IsoTimestamp;
+  updatedAt: IsoTimestamp;
+}
+
+export interface UnifiedPost {
+  id: string;
+  /** The account whose feed this post was fetched through, not necessarily its author. */
+  connectedAccountId: string;
+  platform: Platform;
+  platformPostId: string;
+  feedSourceType: FeedSourceType;
+  replyCapability: ReplyCapability;
+  externalUrl: string;
+  mediaType: MediaType;
+  mediaUrls: string[];
+  /** Used by platforms with titled content, such as YouTube and Twitch. */
+  title: string | null;
+  body: string;
+  authorHandle: string;
+  authorDisplayName: string;
+  publishedAt: IsoTimestamp;
+}
+
+export interface UnifiedComment {
+  id: string;
+  postId: string;
+  parentCommentId: string | null;
+  platform: Platform;
+  platformCommentId: string;
+  body: string;
+  authorHandle: string;
+  authorDisplayName: string;
+  /** True when written by one of the user's connected accounts. */
+  isOwn: boolean;
+  publishedAt: IsoTimestamp;
+}
+
+/** Point-in-time counts. `null` means the platform did not report the metric. */
+export interface MetricSnapshot {
+  id: string;
+  connectedAccountId: string;
+  /** `null` for account-level snapshots. */
+  postId: string | null;
+  capturedAt: IsoTimestamp;
+  likes: number | null;
+  comments: number | null;
+  shares: number | null;
+  views: number | null;
+  followers: number | null;
+}
+
+export interface AiBriefingHighlight {
+  text: string;
+  postId: string | null;
+}
+
+export interface AiBriefing {
+  id: string;
+  userId: string;
+  periodStart: IsoTimestamp;
+  periodEnd: IsoTimestamp;
+  summary: string;
+  highlights: AiBriefingHighlight[];
+  /** Identifier of the model that wrote the briefing. */
+  model: string;
+  createdAt: IsoTimestamp;
+}
+
+export interface Page<T> {
+  items: T[];
+  /** Pass back as `cursor` to get the next page. `null` on the last page. */
+  nextCursor: string | null;
+}

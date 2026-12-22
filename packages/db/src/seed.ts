@@ -1,0 +1,208 @@
+import { pathToFileURL } from 'node:url';
+import {
+  createAdapterRegistry,
+  FEED_SOURCE_TYPES,
+  MOCK_NOW,
+  MockMetaAdapter,
+  MockXAdapter,
+  stableId,
+  type ConnectedAccount,
+  type CrmContactHandle,
+  type MetricSnapshot,
+  type Page,
+  type Platform,
+  type UnifiedComment,
+  type UnifiedPost,
+} from '@social-crm/core';
+import { createDatabase, type CrmDatabase } from './client.js';
+import {
+  connectedAccounts,
+  crmContactHandles,
+  crmContacts,
+  metricSnapshots,
+  unifiedComments,
+  unifiedPosts,
+  users,
+} from './schema.js';
+
+export const SEED_USER_ID = stableId('user', 'demo');
+
+const account = (
+  platform: Platform,
+  platformAccountId: string,
+  handle: string,
+  displayName: string,
+): ConnectedAccount => ({
+  id: stableId('account', platform, platformAccountId),
+  userId: SEED_USER_ID,
+  platform,
+  platformAccountId,
+  handle,
+  displayName,
+  status: 'active',
+  tokenExpiresAt: null,
+});
+
+export const SEED_ACCOUNTS = {
+  instagramMain: account('instagram', 'ig_1001', 'demo.creates', 'Demo Creates'),
+  instagramStudio: account('instagram', 'ig_1002', 'demo.studio', 'Demo Studio'),
+  facebookPage: account('facebook', 'fb_2001', 'democreates', 'Demo Creates'),
+  threads: account('threads', 'th_3001', 'demo.creates', 'Demo Creates'),
+  xMain: account('x', 'x_4001', 'democreates', 'Demo Creates'),
+  xBuilds: account('x', 'x_4002', 'demobuilds', 'Demo Builds'),
+} as const satisfies Record<string, ConnectedAccount>;
+
+const SEED_CONTACTS: readonly {
+  key: string;
+  displayName: string;
+  notes: string;
+  tags: string[];
+  handles: CrmContactHandle[];
+}[] = [
+  {
+    key: 'maya',
+    displayName: 'Maya Okafor',
+    notes: 'Comments on most posts. Open to a collaboration in spring.',
+    tags: ['collaborator', 'superfan'],
+    handles: [
+      { platform: 'instagram', handle: 'maya.makes' },
+      { platform: 'threads', handle: 'maya.makes' },
+      { platform: 'x', handle: 'mayamakes' },
+    ],
+  },
+  {
+    key: 'northlight',
+    displayName: 'Northlight Studio',
+    notes: 'Potential sponsor.',
+    tags: ['brand'],
+    handles: [{ platform: 'instagram', handle: 'northlight.studio' }],
+  },
+];
+
+async function collect<T>(fetchPage: (cursor: string | null) => Promise<Page<T>>): Promise<T[]> {
+  const items: T[] = [];
+  let cursor: string | null = null;
+  do {
+    const page: Page<T> = await fetchPage(cursor);
+    items.push(...page.items);
+    cursor = page.nextCursor;
+  } while (cursor !== null);
+  return items;
+}
+
+/**
+ * Fills the database with demo data from the mock adapters. Ids are derived from
+ * natural keys and existing rows are left alone, so running it again adds nothing.
+ */
+export async function seedDatabase(db: CrmDatabase): Promise<void> {
+  const adapters = createAdapterRegistry([new MockMetaAdapter(), new MockXAdapter()]);
+  const accounts = Object.values(SEED_ACCOUNTS);
+  const posts: UnifiedPost[] = [];
+  const comments: UnifiedComment[] = [];
+  const metrics: MetricSnapshot[] = [];
+
+  for (const source of accounts) {
+    const adapter = adapters.get(source.platform);
+    for (const sourceType of FEED_SOURCE_TYPES) {
+      const fetched = await collect((cursor) =>
+        adapter.fetchPosts(source, { sourceType, cursor, limit: 100 }),
+      );
+      for (const post of fetched) {
+        posts.push(post);
+        metrics.push(await adapter.fetchPostMetrics(source, post));
+        comments.push(
+          ...(await collect((cursor) =>
+            adapter.fetchComments(source, post, { cursor, limit: 100 }),
+          )),
+        );
+      }
+    }
+  }
+
+  const seededAt = new Date(MOCK_NOW);
+  await db.transaction(async (tx) => {
+    await tx
+      .insert(users)
+      .values({ id: SEED_USER_ID, email: 'demo@example.com', displayName: 'Demo Creator' })
+      .onConflictDoNothing();
+    await tx
+      .insert(connectedAccounts)
+      .values(accounts.map((row) => ({ ...row, tokenExpiresAt: null })))
+      .onConflictDoNothing();
+    await tx
+      .insert(crmContacts)
+      .values(
+        SEED_CONTACTS.map(({ key, displayName, notes, tags }) => ({
+          id: stableId('contact', SEED_USER_ID, key),
+          userId: SEED_USER_ID,
+          displayName,
+          notes,
+          tags,
+          createdAt: seededAt,
+          updatedAt: seededAt,
+        })),
+      )
+      .onConflictDoNothing();
+    await tx
+      .insert(crmContactHandles)
+      .values(
+        SEED_CONTACTS.flatMap(({ key, handles }) =>
+          handles.map(({ platform, handle }) => ({
+            id: stableId('contact_handle', SEED_USER_ID, platform, handle),
+            contactId: stableId('contact', SEED_USER_ID, key),
+            userId: SEED_USER_ID,
+            platform,
+            handle,
+          })),
+        ),
+      )
+      .onConflictDoNothing();
+    await tx
+      .insert(unifiedPosts)
+      .values(posts.map((post) => ({ ...post, publishedAt: new Date(post.publishedAt) })))
+      .onConflictDoNothing();
+    await tx
+      .insert(unifiedComments)
+      .values(
+        comments.map(({ platform: _platform, ...comment }) => ({
+          ...comment,
+          publishedAt: new Date(comment.publishedAt),
+        })),
+      )
+      .onConflictDoNothing();
+    await tx
+      .insert(metricSnapshots)
+      .values(metrics.map((row) => ({ ...row, capturedAt: new Date(row.capturedAt) })))
+      .onConflictDoNothing();
+  });
+}
+
+export async function countRows(db: CrmDatabase): Promise<Record<string, number>> {
+  return {
+    users: await db.$count(users),
+    connected_accounts: await db.$count(connectedAccounts),
+    crm_contacts: await db.$count(crmContacts),
+    crm_contact_handles: await db.$count(crmContactHandles),
+    unified_posts: await db.$count(unifiedPosts),
+    unified_comments: await db.$count(unifiedComments),
+    metric_snapshots: await db.$count(metricSnapshots),
+  };
+}
+
+async function main(): Promise<void> {
+  const url = process.env['DATABASE_URL'];
+  if (!url) throw new Error('DATABASE_URL is not set. Copy .env.example to .env first.');
+  if (process.env['NODE_ENV'] === 'production') {
+    throw new Error('Refusing to write demo data with NODE_ENV=production.');
+  }
+  const { db, close } = createDatabase(url, { maxConnections: 1 });
+  try {
+    await seedDatabase(db);
+    console.table(await countRows(db));
+  } finally {
+    await close();
+  }
+}
+
+const entryPoint = process.argv[1];
+if (entryPoint && import.meta.url === pathToFileURL(entryPoint).href) await main();

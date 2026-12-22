@@ -1,0 +1,17 @@
+packages:
+  - apps/*
+  - packages/*
+
+# Shared versions, so packages cannot drift apart.
+catalog:
+  "@electric-sql/pglite": 0.6.3
+  "@types/node": ^22.0.0
+  drizzle-orm: ^0.45.4
+  typescript: ^7.1.2
+  vitest: ^5.1.2
+  zod: ^4.6.7
+
+# Dependency install scripts are denied unless listed as true. esbuild works
+# without its script, which only speeds up the command-line launcher.
+allowBuilds:
+  esbuild: false

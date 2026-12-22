@@ -1,0 +1,35 @@
+{
+  "name": "@social-crm/db",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "@social-crm/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "db:generate": "pnpm --filter @social-crm/core build && drizzle-kit generate",
+    "db:migrate": "pnpm --filter @social-crm/core build && drizzle-kit migrate",
+    "db:seed": "tsx --conditions=@social-crm/source --env-file-if-exists=../../.env src/seed.ts"
+  },
+  "dependencies": {
+    "@social-crm/core": "workspace:*",
+    "drizzle-orm": "catalog:",
+    "postgres": "^3.4.11"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "catalog:",
+    "@electric-sql/pglite-socket": "0.3.4",
+    "@types/node": "catalog:",
+    "drizzle-kit": "^0.31.11",
+    "tsx": "^4.23.16",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

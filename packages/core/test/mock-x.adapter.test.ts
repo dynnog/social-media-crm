@@ -1,0 +1,104 @@
+import { describe, expect, it } from 'vitest';
+import {
+  AdapterError,
+  createAdapterRegistry,
+  DomainError,
+  FEED_SOURCE_TYPES,
+  MockMetaAdapter,
+  MockXAdapter,
+  RateLimitError,
+  unifiedCommentSchema,
+  unifiedPostSchema,
+} from '../src/index.js';
+import { makeAccount } from './fixtures.js';
+
+const main = makeAccount('x', 'x_1');
+const builds = makeAccount('x', 'x_2');
+
+describe('MockXAdapter', () => {
+  it.each(FEED_SOURCE_TYPES)('fetches %s posts and replies inline', async (sourceType) => {
+    const adapter = new MockXAdapter();
+    const { items } = await adapter.fetchPosts(main, { sourceType, limit: 10 });
+    expect(items.length).toBeGreaterThan(0);
+
+    for (const post of items) {
+      expect(unifiedPostSchema.parse(post)).toEqual(post);
+      expect(post).toMatchObject({
+        platform: 'x',
+        feedSourceType: sourceType,
+        replyCapability: 'inline_api',
+      });
+      const reply = await adapter.postReply(main, { post, body: 'On it' });
+      expect(unifiedCommentSchema.parse(reply)).toEqual(reply);
+      expect(reply).toMatchObject({ postId: post.id, authorHandle: main.handle, isOwn: true });
+    }
+  });
+
+  it('keeps accounts apart, even when both watch the same post', async () => {
+    const adapter = new MockXAdapter();
+    const fetchAll = async (account: typeof main) => {
+      const pages = await Promise.all(
+        FEED_SOURCE_TYPES.map((sourceType) =>
+          adapter.fetchPosts(account, { sourceType, limit: 10 }),
+        ),
+      );
+      return pages.flatMap((page) => page.items);
+    };
+    const [mine, theirs] = [await fetchAll(main), await fetchAll(builds)];
+
+    expect(mine.every((post) => post.connectedAccountId === main.id)).toBe(true);
+    expect(theirs.every((post) => post.connectedAccountId === builds.id)).toBe(true);
+    expect(new Set([...mine, ...theirs].map((post) => post.id)).size).toBe(
+      mine.length + theirs.length,
+    );
+    const watched = (posts: typeof mine) =>
+      posts.filter((p) => p.feedSourceType === 'watchlist').map((p) => p.platformPostId);
+    expect(watched(mine)).toEqual(watched(theirs));
+  });
+
+  it('can reply from a second account', async () => {
+    const adapter = new MockXAdapter();
+    const { items } = await adapter.fetchPosts(main, { sourceType: 'owned', limit: 1 });
+    const post = items[0];
+    if (!post) throw new Error('No owned fixture');
+    const reply = await adapter.postReply(builds, { post, body: 'Congrats' });
+    expect(reply.authorHandle).toBe(builds.handle);
+  });
+
+  it('pages through posts', async () => {
+    const adapter = new MockXAdapter();
+    const first = await adapter.fetchPosts(main, { sourceType: 'owned', limit: 1 });
+    expect(first.nextCursor).not.toBeNull();
+    const second = await adapter.fetchPosts(main, {
+      sourceType: 'owned',
+      limit: 1,
+      cursor: first.nextCursor,
+    });
+    expect(second.nextCursor).toBeNull();
+    expect(second.items[0]?.id).not.toBe(first.items[0]?.id);
+  });
+});
+
+describe('adapter registry and errors', () => {
+  it('routes by platform and rejects platforms without an adapter', () => {
+    const meta = new MockMetaAdapter();
+    const x = new MockXAdapter();
+    const registry = createAdapterRegistry([meta, x]);
+    expect(registry.get('threads')).toBe(meta);
+    expect(registry.get('x')).toBe(x);
+    expect(() => registry.get('youtube')).toThrow(AdapterError);
+    expect(() => createAdapterRegistry([x, x])).toThrow('Two adapters');
+  });
+
+  it('keeps the error hierarchy and retry details', () => {
+    const error = new RateLimitError('x', 30_000);
+    expect(error).toBeInstanceOf(AdapterError);
+    expect(error).toBeInstanceOf(DomainError);
+    expect(error).toMatchObject({
+      name: 'RateLimitError',
+      code: 'RATE_LIMITED',
+      platform: 'x',
+      retryAfterMs: 30_000,
+    });
+  });
+});

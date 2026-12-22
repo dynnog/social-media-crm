@@ -1,0 +1,50 @@
+import type { Platform } from './types.js';
+
+/** Base of every expected failure. `code` is stable; clients map on it, not on messages. */
+export abstract class DomainError extends Error {
+  abstract readonly code: string;
+
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = new.target.name;
+  }
+}
+
+export class ValidationError extends DomainError {
+  readonly code: string = 'VALIDATION_FAILED';
+}
+
+export class InvalidCursorError extends ValidationError {
+  override readonly code = 'INVALID_CURSOR';
+
+  constructor() {
+    super('The pagination cursor is invalid. Start again without a cursor.');
+  }
+}
+
+/** Also raised for records owned by another user, so their existence is not revealed. */
+export class NotFoundError extends DomainError {
+  readonly code = 'NOT_FOUND';
+
+  constructor(
+    readonly entity: 'account' | 'post' | 'comment' | 'contact',
+    readonly entityId: string,
+  ) {
+    super(`No ${entity} found with id ${entityId}`);
+  }
+}
+
+export class ConflictError extends DomainError {
+  readonly code = 'CONFLICT';
+}
+
+export class PlatformMismatchError extends DomainError {
+  readonly code = 'PLATFORM_MISMATCH';
+
+  constructor(
+    readonly accountPlatform: Platform,
+    readonly expected: readonly Platform[],
+  ) {
+    super(`A ${accountPlatform} account cannot be used here; expected ${expected.join(' or ')}`);
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "name": "social-media-crm",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.10.1",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "db:up": "docker compose up -d --wait postgres",
+    "db:down": "docker compose down",
+    "db:generate": "pnpm --filter @social-crm/db db:generate",
+    "db:migrate": "pnpm --filter @social-crm/db db:migrate",
+    "db:seed": "pnpm --filter @social-crm/db db:seed"
+  },
+  "devDependencies": {
+    "turbo": "^2.11.17",
+    "typescript": "^7.1.2"
+  }
+}
