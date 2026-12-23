@@ -88,6 +88,8 @@ export const crmContacts = pgTable(
     displayName: text('display_name').notNull(),
     notes: text('notes').notNull().default(''),
     tags: text('tags').array().notNull().default([]),
+    /** Null if never. */
+    lastInteractionAt: instant('last_interaction_at'),
     createdAt: createdAt(),
     updatedAt: instant('updated_at').notNull().defaultNow(),
   },
@@ -148,6 +150,8 @@ export const unifiedPosts = pgTable(
     // Per account, because two accounts can watch the same public post.
     unique('unified_posts_account_post_unique').on(t.connectedAccountId, t.platformPostId),
     index('unified_posts_feed_idx').on(t.publishedAt, t.id),
+    // Finds the posts of a contact's handles.
+    index('unified_posts_author_idx').on(t.platform, t.authorHandle, t.publishedAt, t.id),
     index('unified_posts_account_feed_idx').on(
       t.connectedAccountId,
       t.publishedAt,

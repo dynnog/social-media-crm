@@ -1,19 +1,29 @@
-import type { CommentThread, FeedPost, Page } from '@social-crm/core';
+import type { CommentThread, ContactDetail, CrmContact, FeedPost, Page } from '@social-crm/core';
 import {
+  keepPreviousData,
   useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
   type InfiniteData,
+  type QueryClient,
 } from '@tanstack/react-query';
 import {
   ApiError,
+  createContact,
+  deleteContact,
   fetchAccounts,
   fetchCapabilities,
   fetchComments,
+  fetchContact,
+  fetchContacts,
   fetchFeed,
+  recordInteraction,
   sendReply,
   syncNow,
+  updateContact,
+  type ContactFilters,
+  type ContactValues,
   type FeedFilters,
 } from './api-client';
 
@@ -31,6 +41,9 @@ export const createDraft = (text: string): Draft => ({
 
 const FEED_KEY = 'feed';
 const ACCOUNTS_KEY = ['accounts'];
+const CONTACTS_KEY = 'contacts';
+const contactListKey = [CONTACTS_KEY, 'list'];
+const contactKey = (contactId: string) => [CONTACTS_KEY, 'detail', contactId];
 const commentsKey = (postId: string) => ['comments', postId];
 
 export function useCapabilities() {
@@ -48,7 +61,7 @@ export function useSync() {
     // Also after a failure: part of the work may have been saved.
     onSettled: () =>
       Promise.all(
-        [[FEED_KEY], ['comments'], ACCOUNTS_KEY].map((queryKey) =>
+        [[FEED_KEY], ['comments'], ACCOUNTS_KEY, [CONTACTS_KEY]].map((queryKey) =>
           queryClient.invalidateQueries({ queryKey }),
         ),
       ),
@@ -118,7 +131,80 @@ export function useReply(post: FeedPost, onSent: () => void) {
         },
       );
       void queryClient.invalidateQueries({ queryKey: commentsKey(post.id) });
+      // The API counts the reply as an interaction with the author.
+      if (post.contact) void queryClient.invalidateQueries({ queryKey: [CONTACTS_KEY] });
       onSent();
+    },
+  });
+}
+
+export function useContacts(filters: ContactFilters) {
+  return useInfiniteQuery({
+    queryKey: [...contactListKey, filters],
+    queryFn: ({ pageParam, signal }) => fetchContacts(filters, pageParam, signal),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.nextCursor,
+    // Keeps the list and the tag filters in place while the next search loads.
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useContact(contactId: string) {
+  return useQuery({
+    queryKey: contactKey(contactId),
+    queryFn: ({ signal }) => fetchContact(contactId, signal),
+  });
+}
+
+/** Shows a saved contact at once, then reloads everything that names or lists it. */
+function contactSaved(queryClient: QueryClient, contact: CrmContact): void {
+  queryClient.setQueryData<ContactDetail>(
+    contactKey(contact.id),
+    (detail) => detail && { ...detail, ...contact },
+  );
+  void queryClient.invalidateQueries({ queryKey: [CONTACTS_KEY] });
+  void queryClient.invalidateQueries({ queryKey: [FEED_KEY] });
+}
+
+export function useCreateContact(onSaved: () => void) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (values: ContactValues) => createContact(values),
+    onSuccess(contact) {
+      contactSaved(queryClient, contact);
+      onSaved();
+    },
+  });
+}
+
+export function useUpdateContact(contactId: string, onSaved: () => void) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (values: ContactValues) => updateContact(contactId, values),
+    onSuccess(contact) {
+      contactSaved(queryClient, contact);
+      onSaved();
+    },
+  });
+}
+
+export function useRecordInteraction(contactId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => recordInteraction(contactId),
+    onSuccess: (contact) => contactSaved(queryClient, contact),
+  });
+}
+
+export function useDeleteContact(contactId: string, onDeleted: () => void) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => deleteContact(contactId),
+    onSuccess() {
+      onDeleted();
+      queryClient.removeQueries({ queryKey: contactKey(contactId) });
+      void queryClient.invalidateQueries({ queryKey: contactListKey });
+      void queryClient.invalidateQueries({ queryKey: [FEED_KEY] });
     },
   });
 }

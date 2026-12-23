@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Providers } from '../src/app/providers';
 import { FeedScreen } from '../src/components/feed-screen';
-import { apiError, installFakeApi, makeAccount, makeComment, makePost } from './fake-api';
+import { apiError, installFakeApi, makeAccount, makeComment, makeContact, makePost } from './fake-api';
 
 const instagram = makeAccount('instagram', 'insta.main');
 const studio = makeAccount('instagram', 'insta.studio');
@@ -35,14 +35,16 @@ beforeEach(() => {
       disconnect() {
         active.delete(this.#notify);
       }
+      // Called by next/link.
+      unobserve() {}
     },
   );
 });
 
-function renderScreen() {
+function renderScreen(contactId: string | null = null) {
   render(
     <Providers>
-      <FeedScreen />
+      <FeedScreen contactId={contactId} />
     </Providers>,
   );
   return userEvent.setup();
@@ -350,5 +352,98 @@ describe('comment drawer on a link-only post', () => {
     await user.click(drawer.getByRole('button', { name: 'Copy draft' }));
     expect(await drawer.findByText('Draft copied')).toBeInTheDocument();
     expect(await navigator.clipboard.readText()).toBe('Lovely set');
+  });
+});
+
+describe('contacts in the feed', () => {
+  const author = makeContact('Known Author', {
+    tags: ['vip', 'watchlist'],
+    handles: [{ platform: 'x', handle: 'author' }],
+  });
+  const cardOf = async (body: string) => {
+    const card = (await waitForFeed()).find((article) => within(article).queryByText(body));
+    if (!card) throw new Error(`No card with "${body}"`);
+    return within(card);
+  };
+
+  it('links authors who are contacts, and offers to save those who are not', async () => {
+    installFakeApi({ accounts, posts, contacts: [author] });
+    renderScreen();
+    const known = await cardOf('Body of x_watch');
+    expect(
+      known.getByRole('link', { name: 'Contact: Known Author, VIP, Watchlist' }),
+    ).toHaveAttribute('href', `/contacts?contact=${author.id}`);
+    expect(known.queryByRole('button', { name: /^Save to CRM/ })).not.toBeInTheDocument();
+
+    for (const body of ['Body of st_mention', 'Body of ig_watch']) {
+      expect((await cardOf(body)).getByRole('button', { name: /^Save to CRM/ })).toBeInTheDocument();
+    }
+    const own = await cardOf('Body of ig_owned');
+    expect(own.queryByRole('button', { name: /^Save to CRM/ })).not.toBeInTheDocument();
+  });
+
+  it('does not offer to save an author whose handle the platform withheld', async () => {
+    installFakeApi({ accounts, posts: [{ ...studioMention, authorHandle: 'unknown' }] });
+    renderScreen();
+    const card = await cardOf('Body of st_mention');
+    expect(card.queryByRole('button', { name: /^Save to CRM/ })).not.toBeInTheDocument();
+  });
+
+  it('saves an author from a form that is already filled in', async () => {
+    const api = installFakeApi({ accounts, posts });
+    const user = renderScreen();
+    await user.click(
+      (await cardOf('Body of st_mention')).getByRole('button', { name: 'Save to CRM: The Author' }),
+    );
+    const form = within(await screen.findByRole('dialog', { name: 'New contact' }));
+    expect(form.getByLabelText('Display name')).toHaveValue('The Author');
+    expect(form.getByLabelText('Platform 1')).toHaveValue('instagram');
+    expect(form.getByLabelText('Handle 1')).toHaveValue('author');
+    await user.click(form.getByRole('button', { name: 'VIP' }));
+    await user.click(form.getByRole('button', { name: 'Save contact' }));
+
+    // The feed reloads, so every post by the same author now shows the contact.
+    expect(await screen.findAllByRole('link', { name: 'Contact: The Author, VIP' })).toHaveLength(3);
+    expect(api.requests.find(({ method }) => method === 'POST')?.body).toEqual({
+      displayName: 'The Author',
+      notes: '',
+      tags: ['vip'],
+      handles: [{ platform: 'instagram', handle: 'author' }],
+    });
+  });
+
+  it('offers to mark an interaction after opening the platform to reply', async () => {
+    const api = installFakeApi({ accounts, posts, contacts: [author] });
+    const user = renderScreen();
+    const { drawer } = await openDrawer(user, 'Body of x_watch');
+    const link = await drawer.findByRole('link', { name: 'Open in X' });
+    link.addEventListener('click', (event) => event.preventDefault());
+    expect(drawer.queryByRole('button', { name: 'Mark interacted' })).not.toBeInTheDocument();
+    await user.click(link);
+    await user.click(drawer.getByRole('button', { name: 'Mark interacted' }));
+    expect(await drawer.findByText('Interaction with Known Author logged.')).toBeInTheDocument();
+    expect(api.to(/interactions$/)).toHaveLength(1);
+  });
+
+  it('does not ask about interactions with someone who is not a contact', async () => {
+    installFakeApi({ accounts, posts });
+    const user = renderScreen();
+    const { drawer } = await openDrawer(user, 'Body of x_watch');
+    const link = await drawer.findByRole('link', { name: 'Open in X' });
+    link.addEventListener('click', (event) => event.preventDefault());
+    await user.click(link);
+    expect(drawer.queryByRole('button', { name: 'Mark interacted' })).not.toBeInTheDocument();
+  });
+
+  it("shows one contact's posts until the filter is cleared", async () => {
+    window.history.replaceState(null, '', `/?contact=${author.id}`);
+    installFakeApi({ accounts, posts, contacts: [author] });
+    const user = renderScreen(author.id);
+    await waitForFeed();
+    expect(bodies()).toEqual(['Body of x_watch']);
+    expect(await screen.findByText('Known Author')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Show everyone' }));
+    await waitFor(() => expect(bodies()).toHaveLength(posts.length));
+    expect(window.location.search).toBe('');
   });
 });

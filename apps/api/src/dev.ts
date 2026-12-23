@@ -62,7 +62,7 @@ const app = await buildServer({
     config,
     repositories: createRepositories(db),
     http: createFetchClient(),
-    reportError: (error) => app.log.error({ err: error }, 'Sync failed'),
+    reportError: (error) => app.log.error({ err: error }, 'Background work failed'),
   }),
   userId: SEED_USER_ID,
   allowedOrigins: config.allowedOrigins,

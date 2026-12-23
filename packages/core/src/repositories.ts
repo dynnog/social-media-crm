@@ -33,6 +33,8 @@ export interface FeedQuery extends PositionQuery {
   platforms?: readonly Platform[] | undefined;
   connectedAccountIds?: readonly string[] | undefined;
   feedSourceTypes?: readonly FeedSourceType[] | undefined;
+  /** Only posts by one of this contact's handles. */
+  contactId?: string | undefined;
 }
 
 /** Ciphertext from a `TokenVault`. Plaintext tokens never reach storage. */
@@ -94,13 +96,49 @@ export interface NewContact {
   handles: CrmContactHandle[];
 }
 
+/** Fields left out stay as they are. `handles` and `tags` replace the whole list. */
+export interface ContactChanges {
+  displayName?: string | undefined;
+  notes?: string | undefined;
+  tags?: string[] | undefined;
+  handles?: CrmContactHandle[] | undefined;
+  lastInteractionAt?: IsoTimestamp | null | undefined;
+}
+
+export interface ContactQuery extends PositionQuery {
+  userId: string;
+  /** Found in the name, the notes or a handle, ignoring case. */
+  search?: string | undefined;
+  tag?: string | undefined;
+  /** Only contacts without an interaction since this time. */
+  staleSince?: IsoTimestamp | undefined;
+}
+
+/** Stands in for "never" when sorting by last interaction, so those contacts come first. */
+export const NEVER_INTERACTED: IsoTimestamp = '1970-01-01T00:00:00.000Z';
+
 export interface ContactRepository {
-  /** Rejects with `ConflictError` if the user already has a contact with one of the handles. */
+  /** Rejects with `HandleTakenError` if another of the user's contacts has one of the handles. */
   create(contact: NewContact): Promise<CrmContact>;
+  /** Like `create`, all or nothing. `null` if there is no such contact. */
+  update(userId: string, contactId: string, changes: ContactChanges): Promise<CrmContact | null>;
+  /** Also deletes the handles, but no posts or comments. False if there is no such contact. */
+  delete(userId: string, contactId: string): Promise<boolean>;
+  /** Keeps the later of `at` and what is stored. `null` if there is no such contact. */
+  recordInteraction(
+    userId: string,
+    contactId: string,
+    at: IsoTimestamp,
+  ): Promise<CrmContact | null>;
   find(userId: string, contactId: string): Promise<CrmContact | null>;
   findByHandle(userId: string, handle: CrmContactHandle): Promise<CrmContact | null>;
-  /** Ordered by `(createdAt DESC, id DESC)`. */
-  list(query: PositionQuery & { userId: string }): Promise<CrmContact[]>;
+  /**
+   * Ordered by `(createdAt DESC, id DESC)`. With `staleSince`, by
+   * `(lastInteractionAt ?? NEVER_INTERACTED, id)` ascending instead.
+   */
+  list(query: ContactQuery): Promise<CrmContact[]>;
+  /** Every tag in use, in alphabetical order. */
+  listTags(userId: string): Promise<string[]>;
   /** Handles of the contacts tagged `watchlist`, in alphabetical order. */
   listWatchedHandles(userId: string, platform: Platform): Promise<string[]>;
 }

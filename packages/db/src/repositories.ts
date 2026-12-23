@@ -1,7 +1,11 @@
 import {
   ConflictError,
+  HandleTakenError,
+  NEVER_INTERACTED,
+  WATCHLIST_TAG,
   type AccountOverview,
   type ConnectedAccount,
+  type ContactSummary,
   type CrmContact,
   type CrmContactHandle,
   type CursorPosition,
@@ -18,9 +22,13 @@ import {
   count,
   desc,
   eq,
+  exists,
   getTableColumns,
+  ilike,
   inArray,
+  isNull,
   lt,
+  or,
   sql,
   type InferSelectModel,
   type SQL,
@@ -40,11 +48,13 @@ import {
   unifiedPosts,
 } from './schema.js';
 
-/** Contacts with this tag have their posts pulled into the watchlist. */
-const WATCHLIST_TAG = 'watchlist';
-
 /** In an upsert, Postgres leaves `xmax` at 0 only for rows it inserted. */
 const wasInserted = sql<boolean>`(xmax = 0)`;
+
+function onlyContact([contact]: CrmContact[]): CrmContact {
+  if (!contact) throw new Error('The saved contact was not returned');
+  return contact;
+}
 
 /** An upsert cannot touch the same row twice, so repeated items keep the last one. */
 const uniqueById = <T extends { id: string }>(items: readonly T[]): T[] => [
@@ -53,7 +63,7 @@ const uniqueById = <T extends { id: string }>(items: readonly T[]): T[] => [
 
 /** Row comparison against a cursor; matches the `(timestamp, id)` sort order and indexes. */
 function beyond(
-  columns: { timestamp: PgColumn; id: PgColumn },
+  columns: { timestamp: PgColumn | SQL; id: PgColumn },
   after: CursorPosition | null,
   direction: 'asc' | 'desc',
 ): SQL | undefined {
@@ -102,6 +112,11 @@ function isUniqueViolation(error: unknown): boolean {
   return false;
 }
 
+/** For `ilike`, with the text's own wildcards taken literally. */
+const containing = (text: string): string => `%${text.replace(/[\\%_]/g, '\\$&')}%`;
+
+const hasTag = (tag: string): SQL => sql`${tag} = any(${crmContacts.tags})`;
+
 const isDay = ({ userId, platform, day }: UsageDay) =>
   and(
     eq(apiUsageLedger.userId, userId),
@@ -120,9 +135,10 @@ export function createRepositories(db: CrmDatabase): Repositories {
 
   async function withHandles(
     rows: InferSelectModel<typeof crmContacts>[],
+    source: Pick<CrmDatabase, 'select'> = db,
   ): Promise<CrmContact[]> {
     if (rows.length === 0) return [];
-    const handleRows = await db
+    const handleRows = await source
       .select()
       .from(crmContactHandles)
       .where(
@@ -136,15 +152,45 @@ export function createRepositories(db: CrmDatabase): Repositories {
     return rows.map((row) => ({
       ...row,
       handles: (byContact.get(row.id) ?? []).map(({ platform, handle }) => ({ platform, handle })),
+      lastInteractionAt: row.lastInteractionAt?.toISOString() ?? null,
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
     }));
   }
 
-  async function withEngagement(posts: UnifiedPost[]): Promise<FeedPost[]> {
+  /** The contacts behind a page of posts, by author, in one query. */
+  async function findAuthors(
+    userId: string,
+    posts: UnifiedPost[],
+  ): Promise<(post: UnifiedPost) => ContactSummary | null> {
+    const keyOf = (platform: string, handle: string) => `${platform}:${handle}`;
+    const rows = await db
+      .select({
+        platform: crmContactHandles.platform,
+        handle: crmContactHandles.handle,
+        contact: {
+          id: crmContacts.id,
+          displayName: crmContacts.displayName,
+          tags: crmContacts.tags,
+        },
+      })
+      .from(crmContactHandles)
+      .innerJoin(crmContacts, eq(crmContacts.id, crmContactHandles.contactId))
+      .where(
+        and(
+          eq(crmContactHandles.userId, userId),
+          inArray(crmContactHandles.handle, [...new Set(posts.map((post) => post.authorHandle))]),
+        ),
+      );
+    const byAuthor = new Map(rows.map((row) => [keyOf(row.platform, row.handle), row.contact]));
+    return (post) => byAuthor.get(keyOf(post.platform, post.authorHandle)) ?? null;
+  }
+
+  async function toFeedPosts(userId: string, posts: UnifiedPost[]): Promise<FeedPost[]> {
     if (posts.length === 0) return [];
     const ids = posts.map((post) => post.id);
-    const [counts, snapshots] = await Promise.all([
+    const [contactOf, counts, snapshots] = await Promise.all([
+      findAuthors(userId, posts),
       db
         .select({ postId: unifiedComments.postId, total: count() })
         .from(unifiedComments)
@@ -169,13 +215,84 @@ export function createRepositories(db: CrmDatabase): Repositories {
       ...post,
       commentCount: countByPost.get(post.id) ?? 0,
       metrics: metricsByPost.get(post.id) ?? null,
+      contact: contactOf(post),
     }));
+  }
+
+  /** Matches posts by one of the contact's handles. */
+  const isAuthor = (userId: string, contactId: string) =>
+    exists(
+      db
+        .select({ id: crmContactHandles.id })
+        .from(crmContactHandles)
+        .where(
+          and(
+            eq(crmContactHandles.contactId, contactId),
+            eq(crmContactHandles.userId, userId),
+            eq(crmContactHandles.platform, unifiedPosts.platform),
+            eq(crmContactHandles.handle, unifiedPosts.authorHandle),
+          ),
+        ),
+    );
+
+  const isContact = (userId: string, contactId: string) =>
+    and(eq(crmContacts.id, contactId), eq(crmContacts.userId, userId));
+
+  async function insertHandles(
+    tx: Pick<CrmDatabase, 'insert'>,
+    { id: contactId, userId }: { id: string; userId: string },
+    handles: readonly CrmContactHandle[],
+  ): Promise<void> {
+    if (handles.length === 0) return;
+    await tx
+      .insert(crmContactHandles)
+      .values(handles.map(({ platform, handle }) => ({ platform, handle, contactId, userId })));
+  }
+
+  /** Runs a write, turning a handle that is already in use into an error that names its owner. */
+  async function claimingHandles<T>(
+    { userId, contactId }: { userId: string; contactId?: string },
+    handles: readonly CrmContactHandle[],
+    write: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await write();
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error;
+      for (const handle of handles) {
+        const owner = await findByHandle(userId, handle);
+        // The write was undone, so the contact itself still has the handles it had.
+        if (owner && owner.id !== contactId) {
+          throw new HandleTakenError(handle, owner, { cause: error });
+        }
+      }
+      throw new ConflictError('Another contact has just been given one of these handles', {
+        cause: error,
+      });
+    }
   }
 
   async function findContact(where: SQL | undefined): Promise<CrmContact | null> {
     const rows = await db.select().from(crmContacts).where(where).limit(1);
     const [contact] = await withHandles(rows);
     return contact ?? null;
+  }
+
+  async function findByHandle(
+    userId: string,
+    { platform, handle }: CrmContactHandle,
+  ): Promise<CrmContact | null> {
+    const [match] = await db
+      .select({ contactId: crmContactHandles.contactId })
+      .from(crmContactHandles)
+      .where(
+        and(
+          eq(crmContactHandles.userId, userId),
+          eq(crmContactHandles.platform, platform),
+          eq(crmContactHandles.handle, handle),
+        ),
+      );
+    return match ? findContact(eq(crmContacts.id, match.contactId)) : null;
   }
 
   return {
@@ -274,6 +391,7 @@ export function createRepositories(db: CrmDatabase): Repositories {
               query.connectedAccountIds &&
                 inArray(unifiedPosts.connectedAccountId, query.connectedAccountIds),
               query.feedSourceTypes && inArray(unifiedPosts.feedSourceType, query.feedSourceTypes),
+              query.contactId ? isAuthor(query.userId, query.contactId) : undefined,
               beyond(
                 { timestamp: unifiedPosts.publishedAt, id: unifiedPosts.id },
                 query.after,
@@ -283,7 +401,7 @@ export function createRepositories(db: CrmDatabase): Repositories {
           )
           .orderBy(desc(unifiedPosts.publishedAt), desc(unifiedPosts.id))
           .limit(query.limit);
-        return withEngagement(rows.map(toPost));
+        return toFeedPosts(query.userId, rows.map(toPost));
       },
 
       async saveMany(posts) {
@@ -406,64 +524,125 @@ export function createRepositories(db: CrmDatabase): Repositories {
     },
 
     contacts: {
-      async create({ handles, ...contact }) {
-        try {
-          return await db.transaction(async (tx) => {
+      create({ handles, ...contact }) {
+        return claimingHandles(contact, handles, () =>
+          db.transaction(async (tx) => {
             const [row] = await tx.insert(crmContacts).values(contact).returning();
             if (!row) throw new Error('Insert returned no contact');
-            if (handles.length > 0) {
-              await tx
-                .insert(crmContactHandles)
-                .values(
-                  handles.map((handle) => ({ ...handle, contactId: row.id, userId: row.userId })),
-                );
+            await insertHandles(tx, row, handles);
+            return onlyContact(await withHandles([row], tx));
+          }),
+        );
+      },
+
+      update(userId, contactId, { handles, lastInteractionAt, ...fields }) {
+        return claimingHandles({ userId, contactId }, handles ?? [], () =>
+          db.transaction(async (tx) => {
+            const [row] = await tx
+              .update(crmContacts)
+              .set({
+                ...fields,
+                ...(lastInteractionAt !== undefined && {
+                  lastInteractionAt: lastInteractionAt === null ? null : new Date(lastInteractionAt),
+                }),
+                updatedAt: sql`now()`,
+              })
+              .where(isContact(userId, contactId))
+              .returning();
+            if (!row) return null;
+            if (handles) {
+              await tx.delete(crmContactHandles).where(eq(crmContactHandles.contactId, row.id));
+              await insertHandles(tx, row, handles);
             }
-            return {
-              ...row,
-              handles,
-              createdAt: row.createdAt.toISOString(),
-              updatedAt: row.updatedAt.toISOString(),
-            };
-          });
-        } catch (error) {
-          if (!isUniqueViolation(error)) throw error;
-          throw new ConflictError('A contact with one of these handles already exists', {
-            cause: error,
-          });
-        }
+            return onlyContact(await withHandles([row], tx));
+          }),
+        );
+      },
+
+      async delete(userId, contactId) {
+        const deleted = await db
+          .delete(crmContacts)
+          .where(isContact(userId, contactId))
+          .returning({ id: crmContacts.id });
+        return deleted.length > 0;
+      },
+
+      async recordInteraction(userId, contactId, at) {
+        const rows = await db
+          .update(crmContacts)
+          // `greatest` ignores nulls.
+          .set({
+            lastInteractionAt: sql`greatest(${crmContacts.lastInteractionAt}, ${at}::timestamptz)`,
+          })
+          .where(isContact(userId, contactId))
+          .returning();
+        const [contact] = await withHandles(rows);
+        return contact ?? null;
       },
 
       find(userId, contactId) {
-        return findContact(and(eq(crmContacts.id, contactId), eq(crmContacts.userId, userId)));
+        return findContact(isContact(userId, contactId));
       },
 
-      async findByHandle(userId, { platform, handle }: CrmContactHandle) {
-        const [match] = await db
-          .select({ contactId: crmContactHandles.contactId })
-          .from(crmContactHandles)
-          .where(
-            and(
-              eq(crmContactHandles.userId, userId),
-              eq(crmContactHandles.platform, platform),
-              eq(crmContactHandles.handle, handle),
-            ),
-          );
-        return match ? findContact(eq(crmContacts.id, match.contactId)) : null;
-      },
+      findByHandle,
 
-      async list(query) {
+      async list({ userId, search, tag, staleSince, after, limit }) {
+        const term = search && containing(search);
+        const handleTerm = search && containing(search.replace(/^@/, ''));
+        const lastInteraction = sql`coalesce(${crmContacts.lastInteractionAt}, ${NEVER_INTERACTED}::timestamptz)`;
+        const [position, order] = staleSince
+          ? [
+              beyond({ timestamp: lastInteraction, id: crmContacts.id }, after, 'asc'),
+              [asc(lastInteraction), asc(crmContacts.id)],
+            ]
+          : [
+              beyond({ timestamp: crmContacts.createdAt, id: crmContacts.id }, after, 'desc'),
+              [desc(crmContacts.createdAt), desc(crmContacts.id)],
+            ];
         const rows = await db
           .select()
           .from(crmContacts)
           .where(
             and(
-              eq(crmContacts.userId, query.userId),
-              beyond({ timestamp: crmContacts.createdAt, id: crmContacts.id }, query.after, 'desc'),
+              eq(crmContacts.userId, userId),
+              term && handleTerm
+                ? or(
+                    ilike(crmContacts.displayName, term),
+                    ilike(crmContacts.notes, term),
+                    exists(
+                      db
+                        .select({ id: crmContactHandles.id })
+                        .from(crmContactHandles)
+                        .where(
+                          and(
+                            eq(crmContactHandles.contactId, crmContacts.id),
+                            ilike(crmContactHandles.handle, handleTerm),
+                          ),
+                        ),
+                    ),
+                  )
+                : undefined,
+              tag ? hasTag(tag) : undefined,
+              staleSince
+                ? or(
+                    isNull(crmContacts.lastInteractionAt),
+                    lt(crmContacts.lastInteractionAt, new Date(staleSince)),
+                  )
+                : undefined,
+              position,
             ),
           )
-          .orderBy(desc(crmContacts.createdAt), desc(crmContacts.id))
-          .limit(query.limit);
+          .orderBy(...order)
+          .limit(limit);
         return withHandles(rows);
+      },
+
+      async listTags(userId) {
+        const rows = await db
+          .selectDistinct({ tag: sql<string>`unnest(${crmContacts.tags})` })
+          .from(crmContacts)
+          .where(eq(crmContacts.userId, userId));
+        return rows.map((row) => row.tag).sort();
       },
 
       async listWatchedHandles(userId, platform) {
@@ -475,7 +654,7 @@ export function createRepositories(db: CrmDatabase): Repositories {
             and(
               eq(crmContactHandles.userId, userId),
               eq(crmContactHandles.platform, platform),
-              sql`${WATCHLIST_TAG} = any(${crmContacts.tags})`,
+              hasTag(WATCHLIST_TAG),
             ),
           )
           .orderBy(asc(crmContactHandles.handle));

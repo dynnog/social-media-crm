@@ -14,6 +14,7 @@ import {
   type AdapterRegistry,
   type CommentRepository,
   type CommentThread,
+  type ContactRepository,
   type ListCommentsInput,
   type PostRepository,
   type ReplyAttempt,
@@ -41,6 +42,8 @@ export interface CommentService {
    * reply is already out, it returns that reply, first storing it if that failed
    * before. If it is not known whether it is out, it rejects with
    * `ReplyOutcomeUnknownError`.
+   *
+   * If the post's author is a contact, this also counts as an interaction with them.
    */
   replyToPost(input: ReplyInput): Promise<UnifiedComment>;
 }
@@ -49,8 +52,10 @@ export function createCommentService(deps: {
   accounts: AccountRepository;
   posts: PostRepository;
   comments: CommentRepository;
+  contacts: ContactRepository;
   outbox: ReplyOutboxRepository;
   adapters: AdapterRegistry;
+  reportError: (error: unknown) => void;
 }): CommentService {
   const { outbox } = deps;
   /**
@@ -59,12 +64,33 @@ export function createCommentService(deps: {
    */
   const unrecorded = new Map<string, UnifiedComment>();
 
-  async function record(attemptId: string, reply: UnifiedComment): Promise<UnifiedComment> {
+  /** The reply is already public and recorded, so nothing here may fail it. */
+  async function noteInteraction(userId: string, reply: UnifiedComment): Promise<void> {
+    try {
+      const post = await deps.posts.find(userId, reply.postId);
+      const contact =
+        post &&
+        (await deps.contacts.findByHandle(userId, {
+          platform: post.platform,
+          handle: post.authorHandle,
+        }));
+      if (contact) await deps.contacts.recordInteraction(userId, contact.id, reply.publishedAt);
+    } catch (error) {
+      deps.reportError(error);
+    }
+  }
+
+  async function record(
+    userId: string,
+    attemptId: string,
+    reply: UnifiedComment,
+  ): Promise<UnifiedComment> {
     unrecorded.set(attemptId, reply);
     await outbox.markSent(attemptId, reply);
     unrecorded.delete(attemptId);
     await deps.comments.saveMany([reply]);
     await outbox.markCompleted(attemptId);
+    await noteInteraction(userId, reply);
     return reply;
   }
 
@@ -87,7 +113,7 @@ export function createCommentService(deps: {
       return (await deps.comments.find(userId, attempt.reply.id)) ?? attempt.reply;
     }
     const reply = attempt.reply ?? unrecorded.get(attempt.id);
-    if (reply) return record(attempt.id, reply);
+    if (reply) return record(userId, attempt.id, reply);
     const post = await deps.posts.find(userId, attempt.postId);
     if (!post) throw new NotFoundError('post', attempt.postId);
     throw new ReplyOutcomeUnknownError(post);
@@ -157,7 +183,7 @@ export function createCommentService(deps: {
         if (error instanceof AuthExpiredError) await deps.accounts.setStatus(account.id, 'expired');
         throw error;
       }
-      return record(attemptId, reply);
+      return record(userId, attemptId, reply);
     },
   };
 }

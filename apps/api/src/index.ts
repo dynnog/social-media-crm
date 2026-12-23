@@ -30,6 +30,7 @@ export interface ServiceDependencies {
   live?: LiveOAuth;
   xReadLimits?: ReadLimits;
   now?: () => Date;
+  /** Receives failures that do not stop a request, or whose details the user is not shown. */
   reportError?: ((error: unknown) => void) | undefined;
 }
 
@@ -39,13 +40,27 @@ export interface ServiceDependencies {
  * HTTP server imports; those are in `server.ts`.
  */
 export function createServices(deps: ServiceDependencies): Services {
-  const { repositories, adapters, live = null, now = () => new Date() } = deps;
+  const {
+    repositories,
+    adapters,
+    live = null,
+    now = () => new Date(),
+    reportError = () => {},
+  } = deps;
   const { accounts, posts, comments, contacts, outbox, oauthStates } = repositories;
   return {
     accounts: createAccountService({ accounts }),
     feed: createFeedService({ posts }),
-    comments: createCommentService({ accounts, posts, comments, outbox, adapters }),
-    crm: createCrmService({ contacts }),
+    comments: createCommentService({
+      accounts,
+      posts,
+      comments,
+      contacts,
+      outbox,
+      adapters,
+      reportError,
+    }),
+    crm: createCrmService({ contacts, posts, now }),
     oauth: createOAuthService({
       adapterMode: live ? 'live' : 'mock',
       accounts,
@@ -58,7 +73,7 @@ export function createServices(deps: ServiceDependencies): Services {
       adapters,
       xReadLimits: deps.xReadLimits ?? DEFAULT_X_READ_LIMITS,
       now,
-      reportError: deps.reportError ?? (() => {}),
+      reportError,
     }),
   };
 }

@@ -13,6 +13,9 @@ import {
   type Capabilities,
   type CommentThread,
   type ConnectedAccount,
+  type ContactDetail,
+  type ContactPage,
+  type ContactSummary,
   type CrmContact,
   type FeedPost,
   type MetricSnapshot,
@@ -56,19 +59,43 @@ export const connectedAccountSchema = z.object({
 
 export const crmContactHandleSchema = z.object({
   platform: platformSchema,
-  handle: handleSchema,
+  // Stricter than for authors, to catch a pasted profile link.
+  handle: handleSchema.refine(
+    (value) => /^[\p{L}\p{N}._-]+$/u.test(value),
+    'Use only letters, numbers, dots, dashes and underscores',
+  ),
 });
+
+/** Normalizes `" VIP "` to `"vip"`. */
+export const tagSchema = z.string().trim().toLowerCase().min(1).max(50);
+
+const uniqueBy = <T>(items: readonly T[], keyOf: (item: T) => string): T[] => [
+  ...new Map(items.map((item) => [keyOf(item), item])).values(),
+];
 
 export const crmContactSchema = z.object({
   id,
   userId: id,
   displayName: nonEmpty.max(200),
   notes: z.string().max(10_000),
-  tags: z.array(nonEmpty.max(50)).max(50),
-  handles: z.array(crmContactHandleSchema).max(50),
+  tags: z
+    .array(tagSchema)
+    .max(50)
+    .overwrite((tags) => uniqueBy(tags, (tag) => tag)),
+  handles: z
+    .array(crmContactHandleSchema)
+    .max(50)
+    .overwrite((handles) => uniqueBy(handles, ({ platform, handle }) => `${platform}:${handle}`)),
+  lastInteractionAt: isoTimestampSchema.nullable(),
   createdAt: isoTimestampSchema,
   updatedAt: isoTimestampSchema,
 }) satisfies z.ZodType<CrmContact>;
+
+export const contactSummarySchema = crmContactSchema.pick({
+  id: true,
+  displayName: true,
+  tags: true,
+}) satisfies z.ZodType<ContactSummary>;
 
 export const unifiedPostSchema = z
   .object({
@@ -112,7 +139,12 @@ const count = z.int().nonnegative().nullable();
 export const feedPostSchema = unifiedPostSchema.safeExtend({
   commentCount: z.int().nonnegative(),
   metrics: z.object({ likes: count, shares: count, views: count }).nullable(),
+  contact: contactSummarySchema.nullable(),
 }) satisfies z.ZodType<FeedPost>;
+
+export const contactDetailSchema = crmContactSchema.extend({
+  recentPosts: z.array(feedPostSchema),
+}) satisfies z.ZodType<ContactDetail>;
 
 export const metricSnapshotSchema = z.object({
   id,
@@ -150,6 +182,12 @@ export const feedPageSchema = z.object({
   items: z.array(feedPostSchema),
   nextCursor,
 }) satisfies z.ZodType<Page<FeedPost>>;
+
+export const contactPageSchema = z.object({
+  items: z.array(crmContactSchema),
+  nextCursor,
+  tags: z.array(tagSchema),
+}) satisfies z.ZodType<ContactPage>;
 
 export const commentThreadSchema = z.object({
   items: z.array(unifiedCommentSchema),
@@ -198,6 +236,15 @@ export const apiErrorSchema = z.object({
     /** Present when the reply has to be made on the platform itself. */
     externalUrl: webUrl.optional(),
     manualReplyUrl: webUrl.optional(),
+    /** Present when a handle already belongs to another contact. */
+    conflict: z
+      .object({
+        platform: platformSchema,
+        handle: z.string(),
+        contactId: id,
+        contactName: z.string(),
+      })
+      .optional(),
   }),
 });
 export type ApiErrorBody = z.infer<typeof apiErrorSchema>;
@@ -217,6 +264,8 @@ export const listFeedInputSchema = z.object({
   platforms: z.array(platformSchema).min(1).optional(),
   connectedAccountIds: z.array(id).min(1).optional(),
   feedSourceTypes: z.array(feedSourceTypeSchema).min(1).optional(),
+  /** Only posts by one of this contact's handles. */
+  contactId: id.optional(),
   ...pageInput,
 });
 export type ListFeedInput = z.input<typeof listFeedInputSchema>;
@@ -272,6 +321,29 @@ export type CreateContactInput = z.input<typeof createContactInputSchema>;
 export const getContactInputSchema = z.object({ userId: id, contactId: id });
 export type GetContactInput = z.input<typeof getContactInputSchema>;
 
+/** Any ISO 8601 time with a time zone, normalized to the form used everywhere else. */
+const timestampInput = z.iso
+  .datetime({ offset: true })
+  .refine((value) => Date.parse(value) >= 0, 'Use a time after 1970')
+  .transform((value) => new Date(value).toISOString());
+
+/** Fields left out stay as they are. `handles` and `tags` replace the whole list. */
+export const updateContactInputSchema = getContactInputSchema.extend({
+  displayName: crmContactSchema.shape.displayName.optional(),
+  notes: crmContactSchema.shape.notes.optional(),
+  tags: crmContactSchema.shape.tags.optional(),
+  handles: crmContactSchema.shape.handles.optional(),
+  /** `null` clears it. */
+  lastInteractionAt: timestampInput.nullish(),
+});
+export type UpdateContactInput = z.input<typeof updateContactInputSchema>;
+
+export const recordInteractionInputSchema = getContactInputSchema.extend({
+  /** When it happened. Now, if left out. */
+  timestamp: timestampInput.optional(),
+});
+export type RecordInteractionInput = z.input<typeof recordInteractionInputSchema>;
+
 export const findContactByHandleInputSchema = z.object({
   userId: id,
   platform: platformSchema,
@@ -279,5 +351,13 @@ export const findContactByHandleInputSchema = z.object({
 });
 export type FindContactByHandleInput = z.input<typeof findContactByHandleInputSchema>;
 
-export const listContactsInputSchema = z.object({ userId: id, ...pageInput });
+export const listContactsInputSchema = z.object({
+  userId: id,
+  /** Looked for in names, notes and handles, ignoring case. */
+  search: z.string().trim().max(200).optional(),
+  tag: tagSchema.optional(),
+  /** Only contacts without an interaction for this many days, longest first. */
+  staleDays: z.int().min(1).max(3_650).optional(),
+  ...pageInput,
+});
 export type ListContactsInput = z.input<typeof listContactsInputSchema>;

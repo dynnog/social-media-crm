@@ -4,6 +4,7 @@ import { redactSecrets } from '../redact.js';
 import { handleSchema } from '../schemas.js';
 import {
   PLATFORM_LABELS,
+  UNKNOWN_HANDLE,
   type ConnectedAccount,
   type IsoTimestamp,
   type Platform,
@@ -27,7 +28,7 @@ export function toHandle(...candidates: (string | null | undefined)[]): string {
     const parsed = handleSchema.safeParse(candidate);
     if (parsed.success) return parsed.data;
   }
-  return 'unknown';
+  return UNKNOWN_HANDLE;
 }
 
 /** Comments always have text here, but platforms allow replies that are only an image. */

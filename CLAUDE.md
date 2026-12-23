@@ -24,7 +24,7 @@ their social accounts, with AI briefings and an MCP server planned. Personal use
 | `packages/core` | Domain types, Zod schemas, errors, reply policy, token vault, OAuth logins, `PlatformAdapter`, repository ports, mock and live adapters. Runs anywhere: web APIs such as `fetch` and `crypto.subtle` only, no Node APIs. | nothing internal |
 | `packages/db` | Drizzle schema, migrations, Postgres and PGlite clients, repository implementations, seed | `core` |
 | `apps/api` | Business logic in `src/services`; `src/runtime.ts` builds the services from the config; Fastify server in `src/server.ts`; local entry point `src/dev.ts` | `core` (`db` only in `dev.ts` and tests) |
-| `apps/web` | Next.js app: feed, filters, comment drawer, accounts and sync. Talks to `apps/api` over HTTP. | `core` |
+| `apps/web` | Next.js app: feed (`/`) with comments, accounts and sync, and contacts (`/contacts`). Talks to `apps/api` over HTTP. | `core` |
 
 Planned, not started: `apps/desktop` (Tauri), `apps/mobile` (Expo), `apps/mcp`. Clients use the
 HTTP API or call `createRuntime()` from `apps/api`; none reimplement its logic.
@@ -73,7 +73,8 @@ uses its own database, `.data/pglite-live`. All settings are described in `.env.
 - **X reads cost money.** Every X read must reserve from the `ReadBudget` first. The limits are
   `X_MAX_READS_PER_SYNC` (100) and `X_MAX_READS_PER_DAY` (200, UTC), counted in
   `api_usage_ledger`. Reaching one ends the sync with `budgetLimited: true`, not an error.
-- **Watchlist:** contacts tagged `watchlist` are the accounts whose posts are read.
+- **Watchlist:** contacts tagged `watchlist` are the accounts whose posts are read. The next sync
+  picks up any change to them.
 - **Logins:** `meta` (Instagram and Facebook), `threads` and `x` have separate app credentials.
 
 ## Replies are never posted twice
@@ -92,6 +93,30 @@ In an adapter's `postReply`, any error after which the reply might be public (ti
 unreadable success) must be a `ReplyOutcomeUnknownError`. Every other `DomainError` promises that
 nothing was published.
 
+## Contacts
+
+`CrmService` holds every rule. The routes are thin:
+
+| Route | Does |
+| --- | --- |
+| `GET /api/contacts?q=&tag=&staleDays=` | Lists contacts, and every tag in use. With `staleDays`, longest neglected first. |
+| `POST /api/contacts` | Creates one |
+| `GET /api/contacts/:contactId` | Details and `recentPosts` |
+| `PATCH /api/contacts/:contactId` | Changes the given fields; `handles` and `tags` replace the whole list |
+| `DELETE /api/contacts/:contactId` | Deletes it and its handles, never posts or comments |
+| `POST /api/contacts/:contactId/interactions` | Logs an interaction, now or at `timestamp` |
+| `GET /api/feed?contactId=` | Posts by that contact's handles |
+
+- **Handles and tags** are normalized by the Zod schemas in `core`: trimmed, lowercase, without `@`
+  or repeats. That is how a post's `authorHandle` finds its contact.
+- **One contact per handle:** a handle in use fails with `HandleTakenError` (409), which names its
+  owner. It is never moved.
+- **`lastInteractionAt`** never moves back, except through `PATCH`. A reply sent here to a contact's
+  post updates it after the outbox is `completed`; a failure there is logged and never fails the
+  reply. Replies made on the platform are only known if the user logs them.
+- **Demo contacts** are seeded once, with the user, so deleted ones do not return.
+- **Web links:** `/contacts?contact=<id>` opens a contact, `/?contact=<id>` filters the feed.
+
 ## Conventions
 
 - **Naming:** camelCase in TypeScript, snake_case in SQL (`feedSourceType` ↔ `feed_source_type`).
@@ -105,7 +130,7 @@ nothing was published.
   `apps/api/src/http-errors.ts` is the only place that maps them to HTTP statuses.
 - **No login yet:** the API acts as the seeded user, so both servers listen on localhost only.
   Do not expose them before authentication exists. The API also refuses other `Host` names, except
-  for login callbacks, and POSTs from other origins.
+  for login callbacks, and anything but reads from other origins.
 - **Services** take plain JSON, validate it with a Zod schema from `core`, and return plain JSON.
 - **User isolation:** every repository lookup takes `userId`. Another user's record is reported as
   not found.

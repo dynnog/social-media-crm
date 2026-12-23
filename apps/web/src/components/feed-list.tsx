@@ -9,12 +9,14 @@ export function FeedList({
   accounts,
   isFiltered,
   onOpenComments,
+  onSaveAuthor,
   onResetFilters,
 }: {
   feed: ReturnType<typeof useFeed> & { data: object };
   accounts: ConnectedAccount[];
   isFiltered: boolean;
   onOpenComments: (post: FeedPost) => void;
+  onSaveAuthor: (post: FeedPost) => void;
   onResetFilters: () => void;
 }) {
   const { fetchNextPage, hasNextPage, isFetchingNextPage, isFetchNextPageError } = feed;
@@ -67,6 +69,7 @@ export function FeedList({
               post={post}
               account={accounts.find((account) => account.id === post.connectedAccountId)}
               onOpenComments={() => onOpenComments(post)}
+              onSaveAuthor={() => onSaveAuthor(post)}
             />
           </li>
         ))}

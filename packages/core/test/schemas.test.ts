@@ -4,6 +4,8 @@ import {
   aiBriefingSchema,
   commentThreadSchema,
   connectedAccountSchema,
+  contactDetailSchema,
+  contactPageSchema,
   createContactInputSchema,
   crmContactSchema,
   feedPageSchema,
@@ -16,13 +18,17 @@ import {
   listFeedInputSchema,
   MEDIA_TYPES,
   metricSnapshotSchema,
+  recordInteractionInputSchema,
   replyInputSchema,
   stableId,
   unifiedCommentSchema,
   unifiedPostSchema,
+  updateContactInputSchema,
   type AiBriefing,
   type CommentThread,
   type ConnectedAccount,
+  type ContactDetail,
+  type ContactPage,
   type CrmContact,
   type FeedPost,
   type MetricSnapshot,
@@ -70,6 +76,7 @@ const contact: CrmContact = {
   notes: '',
   tags: ['brand'],
   handles: [{ platform: 'x', handle: 'maya' }],
+  lastInteractionAt: null,
   createdAt: NOW,
   updatedAt: NOW,
 };
@@ -83,6 +90,8 @@ it('keeps every schema identical to its domain type', () => {
   expectTypeOf<z.output<typeof aiBriefingSchema>>().toEqualTypeOf<AiBriefing>();
   expectTypeOf<z.output<typeof feedPageSchema>['items'][number]>().toEqualTypeOf<FeedPost>();
   expectTypeOf<z.output<typeof commentThreadSchema>>().toEqualTypeOf<CommentThread>();
+  expectTypeOf<z.output<typeof contactDetailSchema>>().toEqualTypeOf<ContactDetail>();
+  expectTypeOf<z.output<typeof contactPageSchema>>().toEqualTypeOf<ContactPage>();
 });
 
 describe('UnifiedPost', () => {
@@ -118,7 +127,7 @@ describe('UnifiedPost', () => {
     (platform) => {
       const watchlist = { ...post, platform, feedSourceType: 'watchlist' };
       expect(unifiedPostSchema.safeParse(watchlist).success).toBe(false);
-      const inFeed = { ...watchlist, commentCount: 0, metrics: null };
+      const inFeed = { ...watchlist, commentCount: 0, metrics: null, contact: null };
       expect(feedPageSchema.safeParse({ items: [inFeed], nextCursor: null }).success).toBe(false);
       expect(
         unifiedPostSchema.safeParse({ ...watchlist, replyCapability: 'deep_link_only' }).success,
@@ -158,6 +167,8 @@ describe('CrmContact', () => {
     ['blank tag', { tags: [''] }],
     ['handle on unknown platform', { handles: [{ platform: 'myspace', handle: 'maya' }] }],
     ['handle with spaces', { handles: [{ platform: 'x', handle: 'maya o' }] }],
+    ['profile link as handle', { handles: [{ platform: 'x', handle: 'https://x.com/maya' }] }],
+    ['blank handle', { handles: [{ platform: 'x', handle: ' @ ' }] }],
     ['missing user', { userId: undefined }],
   ])('rejects %s', (_name, change) => {
     expect(crmContactSchema.safeParse({ ...contact, ...change }).success).toBe(false);
@@ -165,6 +176,52 @@ describe('CrmContact', () => {
 
   it('normalizes handles', () => {
     expect(handleSchema.parse(' @Maya.Makes ')).toBe('maya.makes');
+  });
+});
+
+describe('contact inputs', () => {
+  const target = { userId: USER_ID, contactId: contact.id };
+
+  it('normalizes and deduplicates handles and tags', () => {
+    const input = createContactInputSchema.parse({
+      userId: USER_ID,
+      displayName: '  Maya  ',
+      tags: [' VIP ', 'vip', 'Watchlist'],
+      handles: [
+        { platform: 'x', handle: '@Maya ' },
+        { platform: 'x', handle: 'maya' },
+        { platform: 'instagram', handle: 'maya' },
+      ],
+    });
+    expect(input).toEqual({
+      userId: USER_ID,
+      displayName: 'Maya',
+      notes: '',
+      tags: ['vip', 'watchlist'],
+      handles: [
+        { platform: 'x', handle: 'maya' },
+        { platform: 'instagram', handle: 'maya' },
+      ],
+    });
+    expect(updateContactInputSchema.parse({ ...target, tags: ['A', 'a '] }).tags).toEqual(['a']);
+  });
+
+  it('leaves out of an update what was not given, instead of filling in defaults', () => {
+    expect(updateContactInputSchema.parse({ ...target, notes: 'Hi' })).toEqual({
+      ...target,
+      notes: 'Hi',
+    });
+  });
+
+  it('converts times to the form used everywhere else', () => {
+    const at = (timestamp: string) =>
+      recordInteractionInputSchema.parse({ ...target, timestamp }).timestamp;
+    expect(at('2026-01-15T14:00:00+02:00')).toBe(NOW);
+    expect(at('2026-01-15T12:00:00Z')).toBe(NOW);
+    expect(() => at('yesterday')).toThrow();
+    expect(() => at('2026-01-15T12:00:00')).toThrow();
+    // Postgres cannot store the year 0.
+    expect(() => at('0000-01-01T00:00:00Z')).toThrow();
   });
 });
 
@@ -176,6 +233,8 @@ it('describes every service input as JSON Schema, as MCP tools require', () => {
     replyInputSchema,
     createContactInputSchema,
     getContactInputSchema,
+    updateContactInputSchema,
+    recordInteractionInputSchema,
     findContactByHandleInputSchema,
     listContactsInputSchema,
   ]) {

@@ -3,26 +3,39 @@
 import type { FeedPost } from '@social-crm/core';
 import { useState } from 'react';
 import type { FeedFilters } from '../lib/api-client';
-import { createDraft, useAccounts, useFeed, type Draft } from '../lib/queries';
-import { CommentDrawer } from './comment-drawer';
+import { useAccounts, useContact, useFeed } from '../lib/queries';
+import { useCommentDrawer } from './comment-drawer';
+import { NewContactDrawer } from './contacts/contact-drawer';
 import { FeedList } from './feed-list';
 import { FilterBar, NO_FILTERS } from './filter-bar';
 import { StatusPanel } from './status-panel';
-import { ErrorState, Skeleton } from './ui';
+import { Button, ErrorState, Skeleton } from './ui';
 
-export function FeedScreen() {
-  const [filters, setFilters] = useState<FeedFilters>(NO_FILTERS);
-  const [openPost, setOpenPost] = useState<FeedPost | null>(null);
-  // Kept per post, so closing the drawer loses neither the text nor the key that stops
-  // an interrupted reply from being posted twice.
-  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
-  const [emptyDraft] = useState(() => createDraft(''));
+/** Says whose posts are shown when the feed was opened from a contact. */
+function ContactFilter({ contactId, onClear }: { contactId: string; onClear: () => void }) {
+  const contact = useContact(contactId);
+  return (
+    <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-surface p-3 text-sm">
+      <p>
+        Showing posts by <strong>{contact.data?.displayName ?? 'one contact'}</strong>
+      </p>
+      <Button onClick={onClear}>Show everyone</Button>
+    </div>
+  );
+}
+
+export function FeedScreen({ contactId = null }: { contactId?: string | null }) {
+  const [filters, setFilters] = useState<FeedFilters>({ ...NO_FILTERS, contactId });
+  const [authorToSave, setAuthorToSave] = useState<FeedPost | null>(null);
   const accounts = useAccounts();
   const feed = useFeed(filters);
+  const { openComments, commentDrawer } = useCommentDrawer(accounts.data);
 
   const changeFilters = (next: FeedFilters) => {
     setFilters(next);
     window.scrollTo(0, 0);
+    // So that reloading does not bring the contact back.
+    if (filters.contactId && !next.contactId) window.history.replaceState(null, '', '/');
   };
 
   const failed = [accounts, feed].filter((query) => query.isError && !query.data);
@@ -32,6 +45,12 @@ export function FeedScreen() {
       <StatusPanel accounts={accounts.data ?? []} />
       <div className="top-0 z-10 -mx-4 bg-canvas px-4 pt-3 pb-3 sm:sticky">
         <FilterBar filters={filters} accounts={accounts.data ?? []} onChange={changeFilters} />
+        {filters.contactId && (
+          <ContactFilter
+            contactId={filters.contactId}
+            onClear={() => changeFilters({ ...filters, contactId: null })}
+          />
+        )}
       </div>
 
       <main>
@@ -45,7 +64,8 @@ export function FeedScreen() {
           <FeedList
             feed={feed}
             accounts={accounts.data}
-            onOpenComments={setOpenPost}
+            onOpenComments={openComments}
+            onSaveAuthor={setAuthorToSave}
             isFiltered={Object.values(filters).some((filter) => filter !== null)}
             onResetFilters={() => changeFilters(NO_FILTERS)}
           />
@@ -54,16 +74,14 @@ export function FeedScreen() {
         )}
       </main>
 
-      {openPost && (
-        <CommentDrawer
-          key={openPost.id}
-          post={openPost}
-          account={accounts.data?.find((account) => account.id === openPost.connectedAccountId)}
-          draft={drafts[openPost.id] ?? emptyDraft}
-          onDraftChange={(text) =>
-            setDrafts((current) => ({ ...current, [openPost.id]: createDraft(text) }))
-          }
-          onClose={() => setOpenPost(null)}
+      {commentDrawer}
+      {authorToSave && (
+        <NewContactDrawer
+          initial={{
+            displayName: authorToSave.authorDisplayName,
+            handles: [{ platform: authorToSave.platform, handle: authorToSave.authorHandle }],
+          }}
+          onClose={() => setAuthorToSave(null)}
         />
       )}
     </div>

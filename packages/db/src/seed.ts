@@ -91,18 +91,47 @@ async function collect<T>(fetchPage: (cursor: string | null) => Promise<Page<T>>
   return items;
 }
 
-/** The one user this installation has until there is a login. */
-export async function ensureLocalUser(db: CrmDatabase): Promise<void> {
-  await db
+/** The one user this installation has until there is a login. Returns whether it is new. */
+export async function ensureLocalUser(db: CrmDatabase): Promise<boolean> {
+  const added = await db
     .insert(users)
     .values({ id: SEED_USER_ID, email: 'demo@example.com', displayName: 'Demo Creator' })
-    .onConflictDoNothing();
+    .onConflictDoNothing()
+    .returning({ id: users.id });
+  return added.length > 0;
+}
+
+async function addDemoContacts(db: CrmDatabase): Promise<void> {
+  const seededAt = new Date(MOCK_NOW);
+  await db.insert(crmContacts).values(
+    SEED_CONTACTS.map(({ key, displayName, notes, tags }) => ({
+      id: stableId('contact', SEED_USER_ID, key),
+      userId: SEED_USER_ID,
+      displayName,
+      notes,
+      tags,
+      createdAt: seededAt,
+      updatedAt: seededAt,
+    })),
+  );
+  await db.insert(crmContactHandles).values(
+    SEED_CONTACTS.flatMap(({ key, handles }) =>
+      handles.map(({ platform, handle }) => ({
+        id: stableId('contact_handle', SEED_USER_ID, platform, handle),
+        contactId: stableId('contact', SEED_USER_ID, key),
+        userId: SEED_USER_ID,
+        platform,
+        handle,
+      })),
+    ),
+  );
 }
 
 /**
  * Fills the database with demo data from the mock adapters. Ids are derived from
  * natural keys, so running it again adds nothing and keeps the user's own edits. Only
- * the platform's reply rules are refreshed on existing posts.
+ * the platform's reply rules are refreshed on existing posts. Contacts are added once,
+ * together with the user, so that deleted ones stay deleted.
  */
 export async function seedDatabase(db: CrmDatabase): Promise<void> {
   const adapters = createAdapterRegistry([new MockMetaAdapter(), new MockXAdapter()]);
@@ -130,40 +159,11 @@ export async function seedDatabase(db: CrmDatabase): Promise<void> {
     }
   }
 
-  const seededAt = new Date(MOCK_NOW);
   await db.transaction(async (tx) => {
-    await ensureLocalUser(tx);
+    if (await ensureLocalUser(tx)) await addDemoContacts(tx);
     await tx
       .insert(connectedAccounts)
       .values(accounts.map((row) => ({ ...row, tokenExpiresAt: null })))
-      .onConflictDoNothing();
-    await tx
-      .insert(crmContacts)
-      .values(
-        SEED_CONTACTS.map(({ key, displayName, notes, tags }) => ({
-          id: stableId('contact', SEED_USER_ID, key),
-          userId: SEED_USER_ID,
-          displayName,
-          notes,
-          tags,
-          createdAt: seededAt,
-          updatedAt: seededAt,
-        })),
-      )
-      .onConflictDoNothing();
-    await tx
-      .insert(crmContactHandles)
-      .values(
-        SEED_CONTACTS.flatMap(({ key, handles }) =>
-          handles.map(({ platform, handle }) => ({
-            id: stableId('contact_handle', SEED_USER_ID, platform, handle),
-            contactId: stableId('contact', SEED_USER_ID, key),
-            userId: SEED_USER_ID,
-            platform,
-            handle,
-          })),
-        ),
-      )
       .onConflictDoNothing();
     await tx
       .insert(unifiedPosts)

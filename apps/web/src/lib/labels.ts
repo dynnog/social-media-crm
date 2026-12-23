@@ -1,4 +1,9 @@
-import type { FeedSourceType, MediaType, Platform } from '@social-crm/core';
+import {
+  WATCHLIST_TAG,
+  type FeedSourceType,
+  type MediaType,
+  type Platform,
+} from '@social-crm/core';
 
 export { PLATFORM_LABELS } from '@social-crm/core';
 
@@ -49,3 +54,31 @@ export function formatTime(timestamp: string): string {
     ...(isThisYear ? {} : { year: 'numeric' }),
   }).format(date);
 }
+
+const VIP_TAG = 'vip';
+
+/** Offered on every contact, whether or not they are in use yet. */
+export const SUGGESTED_TAGS = [WATCHLIST_TAG, VIP_TAG];
+
+const TAG_LABELS: Record<string, string> = { [WATCHLIST_TAG]: 'Watchlist', [VIP_TAG]: 'VIP' };
+
+export const tagLabel = (tag: string): string => TAG_LABELS[tag] ?? tag;
+
+const UNITS = [
+  ['year', 31_536_000],
+  ['month', 2_592_000],
+  ['week', 604_800],
+  ['day', 86_400],
+  ['hour', 3_600],
+  ['minute', 60],
+] as const;
+const relativeTime = new Intl.RelativeTimeFormat('en');
+
+export function formatRelative(timestamp: string): string {
+  const seconds = (Date.parse(timestamp) - Date.now()) / 1_000;
+  const unit = UNITS.find(([, size]) => Math.abs(seconds) >= size);
+  return unit ? relativeTime.format(Math.trunc(seconds / unit[1]), unit[0]) : 'just now';
+}
+
+export const describeInteraction = (lastInteractionAt: string | null): string =>
+  lastInteractionAt ? `Last interacted ${formatRelative(lastInteractionAt)}` : 'Never interacted';

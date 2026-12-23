@@ -68,7 +68,7 @@ async function startApp(
     http,
     now: clock,
     sleep: async () => {},
-    reportError: (error) => app.log.error({ err: error }, 'Sync failed'),
+    reportError: (error) => app.log.error({ err: error }, 'Background work failed'),
   });
   app = await buildServer({
     services,
@@ -622,7 +622,7 @@ it('logs a failed sync without the thrown value, even if that is not an Error', 
   answer = xWithPosts(1);
   vi.spyOn(repositories.posts, 'saveMany').mockRejectedValueOnce('token ACCESS-1');
   expect(await sync()).toMatchObject({ accounts: [{ status: 'failed' }] });
-  expect(logged).toContain('Sync failed');
+  expect(logged).toContain('Background work failed');
 });
 
 it('logs failures without credentials', async () => {

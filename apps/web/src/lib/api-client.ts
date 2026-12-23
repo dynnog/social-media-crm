@@ -3,12 +3,19 @@ import {
   apiErrorSchema,
   capabilitiesSchema,
   commentThreadSchema,
+  contactDetailSchema,
+  contactPageSchema,
+  crmContactSchema,
   feedPageSchema,
   syncReportSchema,
   unifiedCommentSchema,
   type AccountOverview,
   type Capabilities,
   type CommentThread,
+  type ContactDetail,
+  type ContactPage,
+  type CrmContact,
+  type CrmContactHandle,
   type FeedPost,
   type FeedSourceType,
   type OAuthProviderName,
@@ -27,6 +34,7 @@ const REPLY_TIMEOUT_MS = 90_000;
 const SYNC_TIMEOUT_MS = 300_000;
 const FEED_PAGE_SIZE = 10;
 const COMMENTS_PAGE_SIZE = 100;
+const CONTACTS_PAGE_SIZE = 25;
 
 export class ApiError extends Error {
   override readonly name = 'ApiError';
@@ -92,6 +100,22 @@ export interface FeedFilters {
   platform: Platform | null;
   connectedAccountId: string | null;
   feedSourceType: FeedSourceType | null;
+  /** Only posts by this contact. */
+  contactId: string | null;
+}
+
+export interface ContactFilters {
+  search: string;
+  tag: string | null;
+  staleDays: number | null;
+}
+
+/** What the contact form edits. */
+export interface ContactValues {
+  displayName: string;
+  notes: string;
+  tags: string[];
+  handles: CrmContactHandle[];
 }
 
 const query = (params: Record<string, string | number | null>): string => {
@@ -111,13 +135,39 @@ export const loginUrl = (provider: OAuthProviderName): string =>
 export const fetchCapabilities = (signal?: AbortSignal): Promise<Capabilities> =>
   request('/api/config/capabilities', capabilitiesSchema, { signal });
 
+const jsonRequest = (method: 'POST' | 'PATCH', body: object): RequestInit => ({
+  method,
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
 export const syncNow = (): Promise<SyncReport> =>
-  request(
-    '/api/sync',
-    syncReportSchema,
-    { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' },
-    SYNC_TIMEOUT_MS,
-  );
+  request('/api/sync', syncReportSchema, jsonRequest('POST', {}), SYNC_TIMEOUT_MS);
+
+export function fetchContacts(
+  { search, tag, staleDays }: ContactFilters,
+  cursor: string | null,
+  signal?: AbortSignal,
+): Promise<ContactPage> {
+  const params = query({ q: search || null, tag, staleDays, cursor, limit: CONTACTS_PAGE_SIZE });
+  return request(`/api/contacts?${params}`, contactPageSchema, { signal });
+}
+
+export const fetchContact = (contactId: string, signal?: AbortSignal): Promise<ContactDetail> =>
+  request(`/api/contacts/${encodeURIComponent(contactId)}`, contactDetailSchema, { signal });
+
+export const createContact = (values: ContactValues): Promise<CrmContact> =>
+  request('/api/contacts', crmContactSchema, jsonRequest('POST', values));
+
+export const updateContact = (contactId: string, values: ContactValues): Promise<CrmContact> =>
+  request(`/api/contacts/${contactId}`, crmContactSchema, jsonRequest('PATCH', values));
+
+export const deleteContact = (contactId: string): Promise<null> =>
+  request(`/api/contacts/${contactId}`, z.null(), { method: 'DELETE' });
+
+/** Notes that the user has just been in touch with the contact. */
+export const recordInteraction = (contactId: string): Promise<CrmContact> =>
+  request(`/api/contacts/${contactId}/interactions`, crmContactSchema, jsonRequest('POST', {}));
 
 export async function fetchAccounts(signal?: AbortSignal): Promise<AccountOverview[]> {
   return (await request('/api/accounts', accountListSchema, { signal })).items;

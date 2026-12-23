@@ -15,6 +15,13 @@
       "when": 1797984078451,
       "tag": "0001_live_adapters",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797990429069,
+      "tag": "0002_crm_contacts",
+      "breakpoints": true
     }
   ]
 }

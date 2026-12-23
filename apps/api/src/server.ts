@@ -1,10 +1,13 @@
 import cors from '@fastify/cors';
 import {
+  createContactInputSchema,
   feedSourceTypeSchema,
   OAUTH_PROVIDERS,
   platformSchema,
+  recordInteractionInputSchema,
   replyInputSchema,
   syncInputSchema,
+  updateContactInputSchema,
   type ApiErrorBody,
 } from '@social-crm/core';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -30,6 +33,8 @@ export interface ServerOptions {
 }
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+/** Every other method can change the user's data, so other sites may not send it. */
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const CALLBACK_PATH = /^\/api\/oauth\/\w+\/callback$/;
 
 // These only turn query strings into service input. The services own the rules
@@ -43,7 +48,18 @@ const feedQuerySchema = z.object({
   platform: platformSchema.optional(),
   connectedAccountId: z.string().optional(),
   feedSourceType: feedSourceTypeSchema.optional(),
+  contactId: z.string().optional(),
 });
+const contactsQuerySchema = z.object({
+  ...pageQuery,
+  q: z.string().optional(),
+  tag: z.string().optional(),
+  staleDays: z.coerce.number().optional(),
+});
+const contactParamsSchema = z.object({ contactId: z.string() });
+const newContactBodySchema = createContactInputSchema.omit({ userId: true });
+const contactChangesBodySchema = updateContactInputSchema.omit({ userId: true, contactId: true });
+const interactionBodySchema = recordInteractionInputSchema.omit({ userId: true, contactId: true });
 const commentsQuerySchema = z.object(pageQuery);
 const postParamsSchema = z.object({ postId: z.string() });
 const replyBodySchema = replyInputSchema.omit({ userId: true, postId: true });
@@ -77,13 +93,16 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     }
     // CORS hides responses from other sites but still lets simple POSTs through.
     const { origin } = request.headers;
-    if (request.method === 'POST' && origin && !options.allowedOrigins.includes(origin)) {
+    if (!SAFE_METHODS.has(request.method) && origin && !options.allowedOrigins.includes(origin)) {
       return refuse('ORIGIN_NOT_ALLOWED', 'This site may not use the API.');
     }
     return undefined;
   });
 
-  await app.register(cors, { origin: options.allowedOrigins, methods: ['GET', 'POST'] });
+  await app.register(cors, {
+    origin: options.allowedOrigins,
+    methods: ['GET', 'POST', 'PATCH', 'DELETE'],
+  });
 
   app.setErrorHandler((error, request, reply) => {
     const failure = toHttpFailure(error);
@@ -123,6 +142,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       platforms: only(query.platform),
       connectedAccountIds: only(query.connectedAccountId),
       feedSourceTypes: only(query.feedSourceType),
+      contactId: query.contactId,
     });
   });
 
@@ -148,6 +168,44 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     });
     return reply.status(201).send(comment);
   });
+
+  app.get('/api/contacts', (request) => {
+    const { q, ...query } = parseInput(contactsQuerySchema, request.query);
+    return services.crm.listContacts({ ...query, search: q, userId });
+  });
+
+  app.post('/api/contacts', async (request, reply) => {
+    const input = parseInput(newContactBodySchema, request.body);
+    return reply.status(201).send(await services.crm.createContact({ ...input, userId }));
+  });
+
+  app.get('/api/contacts/:contactId', (request) =>
+    services.crm.getContact({ ...parseInput(contactParamsSchema, request.params), userId }),
+  );
+
+  app.patch('/api/contacts/:contactId', (request) =>
+    services.crm.updateContact({
+      ...parseInput(contactChangesBodySchema, request.body),
+      ...parseInput(contactParamsSchema, request.params),
+      userId,
+    }),
+  );
+
+  app.delete('/api/contacts/:contactId', async (request, reply) => {
+    await services.crm.deleteContact({
+      ...parseInput(contactParamsSchema, request.params),
+      userId,
+    });
+    return reply.status(204).send();
+  });
+
+  app.post('/api/contacts/:contactId/interactions', (request) =>
+    services.crm.recordInteraction({
+      ...parseInput(interactionBodySchema, request.body ?? {}),
+      ...parseInput(contactParamsSchema, request.params),
+      userId,
+    }),
+  );
 
   app.get('/api/config/capabilities', () => services.oauth.capabilities());
 

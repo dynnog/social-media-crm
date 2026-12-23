@@ -31,6 +31,16 @@ export type MediaType = (typeof MEDIA_TYPES)[number];
 export const REPLY_CAPABILITIES = ['inline_api', 'deep_link_only'] as const;
 export type ReplyCapability = (typeof REPLY_CAPABILITIES)[number];
 
+/** Sync reads the posts of contacts with this tag. */
+export const WATCHLIST_TAG = 'watchlist';
+
+/** Where sync can read the posts of someone else's account. */
+export const WATCHLIST_PLATFORMS = [
+  'instagram',
+  'threads',
+  'x',
+] as const satisfies readonly Platform[];
+
 export const ACCOUNT_STATUSES = ['active', 'expired', 'revoked'] as const;
 export type AccountStatus = (typeof ACCOUNT_STATUSES)[number];
 
@@ -92,6 +102,9 @@ export interface Capabilities {
   oauthEnabled: { meta: boolean; threads: boolean; x: boolean };
 }
 
+/** Stands in for authors whose handle the platform withheld, so it identifies nobody. */
+export const UNKNOWN_HANDLE = 'unknown';
+
 export interface CrmContactHandle {
   platform: Platform;
   /** Lowercase, without a leading `@`. */
@@ -103,11 +116,17 @@ export interface CrmContact {
   userId: string;
   displayName: string;
   notes: string;
+  /** Lowercase and without repeats. */
   tags: string[];
   handles: CrmContactHandle[];
+  /** When the user last replied to them or logged an interaction. `null` if never. */
+  lastInteractionAt: IsoTimestamp | null;
   createdAt: IsoTimestamp;
   updatedAt: IsoTimestamp;
 }
+
+/** Who a post's author is in the CRM, without the private notes. */
+export type ContactSummary = Pick<CrmContact, 'id' | 'displayName' | 'tags'>;
 
 export interface UnifiedPost {
   id: string;
@@ -140,6 +159,13 @@ export interface FeedPost extends UnifiedPost {
   /** Comments stored here, including the user's own replies. */
   commentCount: number;
   metrics: PostMetrics | null;
+  /** The contact with the author's handle, if there is one. */
+  contact: ContactSummary | null;
+}
+
+export interface ContactDetail extends CrmContact {
+  /** Posts by any of the contact's handles, newest first. */
+  recentPosts: FeedPost[];
 }
 
 export interface UnifiedComment {
@@ -191,6 +217,11 @@ export interface Page<T> {
   items: T[];
   /** Pass back as `cursor` to get the next page. `null` on the last page. */
   nextCursor: string | null;
+}
+
+export interface ContactPage extends Page<CrmContact> {
+  /** Every tag the user has given to any contact, in alphabetical order. */
+  tags: string[];
 }
 
 export interface ReplyOptions {

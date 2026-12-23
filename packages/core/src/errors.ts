@@ -1,4 +1,4 @@
-import { PLATFORM_LABELS, type Platform } from './types.js';
+import { PLATFORM_LABELS, type CrmContactHandle, type Platform } from './types.js';
 
 /** Base of every expected failure. `code` is stable; clients map on it, not on messages. */
 export abstract class DomainError extends Error {
@@ -35,7 +35,24 @@ export class NotFoundError extends DomainError {
 }
 
 export class ConflictError extends DomainError {
-  readonly code = 'CONFLICT';
+  readonly code: string = 'CONFLICT';
+}
+
+/** Each handle belongs to at most one contact, so it is never moved silently. */
+export class HandleTakenError extends ConflictError {
+  override readonly code = 'HANDLE_TAKEN';
+
+  constructor(
+    readonly handle: CrmContactHandle,
+    /** The contact that has it. */
+    readonly contact: { id: string; displayName: string },
+    options?: ErrorOptions,
+  ) {
+    super(
+      `@${handle.handle} on ${PLATFORM_LABELS[handle.platform]} is already linked to ${contact.displayName}`,
+      options,
+    );
+  }
 }
 
 export class PlatformMismatchError extends DomainError {

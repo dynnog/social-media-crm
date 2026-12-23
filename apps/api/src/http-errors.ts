@@ -3,6 +3,7 @@ import {
   AuthExpiredError,
   ConflictError,
   DomainError,
+  HandleTakenError,
   NotFoundError,
   OAuthFailedError,
   OAuthNotConfiguredError,
@@ -58,6 +59,10 @@ export function toHttpFailure(error: unknown): HttpFailure {
     if (error instanceof ReplyNotSupportedError) {
       body.error.externalUrl = error.externalUrl;
       body.error.manualReplyUrl = error.manualReplyUrl;
+    }
+    if (error instanceof HandleTakenError) {
+      const { handle, contact } = error;
+      body.error.conflict = { ...handle, contactId: contact.id, contactName: contact.displayName };
     }
     if (error instanceof RateLimitError && error.retryAfterMs !== null) {
       const seconds = Math.ceil(error.retryAfterMs / 1000);

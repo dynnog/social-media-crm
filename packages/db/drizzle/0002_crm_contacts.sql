@@ -1,0 +1,2 @@
+ALTER TABLE "crm_contacts" ADD COLUMN "last_interaction_at" timestamp (3) with time zone;--> statement-breakpoint
+CREATE INDEX "unified_posts_author_idx" ON "unified_posts" USING btree ("platform","author_handle","published_at","id");

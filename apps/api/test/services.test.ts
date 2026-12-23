@@ -330,10 +330,14 @@ describe('CrmService', () => {
       handles: [{ platform: 'x', handle: 'newperson' }],
     });
     const { id: contactId } = created;
-    expect(await services.crm.getContact({ userId: OTHER_USER_ID, contactId })).toEqual(created);
+    expect(await services.crm.getContact({ userId: OTHER_USER_ID, contactId })).toEqual({
+      ...created,
+      recentPosts: [],
+    });
     expect(await services.crm.listContacts({ userId: OTHER_USER_ID })).toEqual({
       items: [created],
       nextCursor: null,
+      tags: [],
     });
     await expect(
       services.crm.getContact({ userId: SEED_USER_ID, contactId }),

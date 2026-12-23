@@ -1,10 +1,10 @@
 import type { ConnectedAccount, FeedPost, UnifiedComment } from '@social-crm/core';
-import { useEffect, useRef } from 'react';
+import { useState } from 'react';
 import { formatTime, PLATFORM_LABELS } from '../lib/labels';
-import { useComments, type Draft } from '../lib/queries';
+import { createDraft, useComments, type Draft } from '../lib/queries';
 import { PlatformIcon } from './platform-icon';
 import { InlineReply, ManualReply } from './reply-forms';
-import { Button, ErrorState, Skeleton } from './ui';
+import { Button, Drawer, ErrorState, Skeleton } from './ui';
 
 function Comment({
   comment,
@@ -85,7 +85,7 @@ function Thread({ post }: { post: FeedPost }) {
   );
 }
 
-export function CommentDrawer({
+function CommentDrawer({
   post,
   account,
   draft,
@@ -98,56 +98,59 @@ export function CommentDrawer({
   onDraftChange: (text: string) => void;
   onClose: () => void;
 }) {
-  // A modal <dialog> provides the focus trap, Escape to close and focus return.
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    if (!dialog.current?.open) dialog.current?.showModal();
-  }, []);
-
   return (
-    <dialog
-      ref={dialog}
-      aria-labelledby="drawer-title"
+    <Drawer
+      title="Comments"
+      icon={<PlatformIcon platform={post.platform} />}
+      subtitle={
+        <p className="mt-2 line-clamp-2 text-sm text-muted">
+          <span className="font-semibold text-ink">{post.authorDisplayName}</span> {post.body}
+        </p>
+      }
       onClose={onClose}
-      onClick={(event) => {
-        // The content fills the dialog, so a click on the element itself is on the backdrop.
-        if (event.target === event.currentTarget) event.currentTarget.close();
-      }}
-      className="drawer m-0 ml-auto h-dvh max-h-none w-full max-w-md bg-surface text-ink"
     >
-      <div className="flex h-full flex-col">
-        <header className="border-b border-line p-4">
-          <div className="flex items-center gap-2">
-            <PlatformIcon platform={post.platform} />
-            <h2 id="drawer-title" className="font-bold">
-              Comments
-            </h2>
-            <Button className="ml-auto" onClick={() => dialog.current?.close()}>
-              Close
-            </Button>
+      {() => (
+        <>
+          <div className="min-h-0 flex-1 overflow-y-auto p-4">
+            <Thread post={post} />
           </div>
-          <p className="mt-2 line-clamp-2 text-sm text-muted">
-            <span className="font-semibold text-ink">{post.authorDisplayName}</span> {post.body}
-          </p>
-        </header>
-
-        <div className="min-h-0 flex-1 overflow-y-auto p-4">
-          <Thread post={post} />
-        </div>
-
-        <footer className="border-t border-line p-4">
-          {post.replyCapability === 'inline_api' ? (
-            <InlineReply
-              post={post}
-              account={account}
-              draft={draft}
-              onDraftChange={onDraftChange}
-            />
-          ) : (
-            <ManualReply post={post} draft={draft.text} onDraftChange={onDraftChange} />
-          )}
-        </footer>
-      </div>
-    </dialog>
+          <footer className="border-t border-line p-4">
+            {post.replyCapability === 'inline_api' ? (
+              <InlineReply
+                post={post}
+                account={account}
+                draft={draft}
+                onDraftChange={onDraftChange}
+              />
+            ) : (
+              <ManualReply post={post} draft={draft.text} onDraftChange={onDraftChange} />
+            )}
+          </footer>
+        </>
+      )}
+    </Drawer>
   );
+}
+
+/** Lets a page open a post's comments. Render `commentDrawer` anywhere in it. */
+export function useCommentDrawer(accounts: ConnectedAccount[] | undefined) {
+  const [post, setPost] = useState<FeedPost | null>(null);
+  // Kept per post, so closing the drawer loses neither the text nor the key that stops
+  // an interrupted reply from being posted twice.
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [emptyDraft] = useState(() => createDraft(''));
+
+  const commentDrawer = post && (
+    <CommentDrawer
+      key={post.id}
+      post={post}
+      account={accounts?.find((account) => account.id === post.connectedAccountId)}
+      draft={drafts[post.id] ?? emptyDraft}
+      onDraftChange={(text) =>
+        setDrafts((current) => ({ ...current, [post.id]: createDraft(text) }))
+      }
+      onClose={() => setPost(null)}
+    />
+  );
+  return { openComments: setPost, commentDrawer };
 }

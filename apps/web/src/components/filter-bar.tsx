@@ -3,27 +3,14 @@ import type { ReactNode } from 'react';
 import type { FeedFilters } from '../lib/api-client';
 import { AVAILABLE_PLATFORMS, PLATFORM_LABELS, SOURCE_LABELS } from '../lib/labels';
 import { PlatformIcon } from './platform-icon';
+import { Pill } from './ui';
 
 export const NO_FILTERS: FeedFilters = {
   platform: null,
   connectedAccountId: null,
   feedSourceType: null,
+  contactId: null,
 };
-
-function Pill(props: { active: boolean; onClick: () => void; children: ReactNode }) {
-  return (
-    <button
-      type="button"
-      aria-pressed={props.active}
-      onClick={props.onClick}
-      className={`inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full border px-3 text-sm font-medium ${
-        props.active ? 'border-ink bg-surface text-ink' : 'border-line text-muted hover:text-ink'
-      }`}
-    >
-      {props.children}
-    </button>
-  );
-}
 
 function SourceTab(props: { active: boolean; onClick: () => void; children: ReactNode }) {
   return (

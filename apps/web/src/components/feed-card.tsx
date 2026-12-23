@@ -1,4 +1,4 @@
-import type { ConnectedAccount, FeedPost } from '@social-crm/core';
+import { UNKNOWN_HANDLE, type ConnectedAccount, type FeedPost } from '@social-crm/core';
 import {
   formatCount,
   formatTime,
@@ -6,22 +6,28 @@ import {
   PLATFORM_LABELS,
   SOURCE_BADGES,
 } from '../lib/labels';
+import { ContactBadge } from './contacts/badges';
 import { PlatformIcon } from './platform-icon';
 
 export function FeedCard({
   post,
   account,
   onOpenComments,
+  onSaveAuthor,
 }: {
   post: FeedPost;
   account: ConnectedAccount | undefined;
   onOpenComments: () => void;
+  onSaveAuthor: () => void;
 }) {
   const platform = PLATFORM_LABELS[post.platform];
   const metrics = (['likes', 'shares', 'views'] as const).flatMap((name) => {
     const value = post.metrics?.[name] ?? null;
     return value === null ? [] : [`${formatCount(value)} ${name}`];
   });
+
+  const canSaveAuthor =
+    !post.contact && post.feedSourceType !== 'owned' && post.authorHandle !== UNKNOWN_HANDLE;
 
   return (
     <article
@@ -43,6 +49,17 @@ export function FeedCard({
         <time dateTime={post.publishedAt} className="text-sm text-muted">
           {formatTime(post.publishedAt)}
         </time>
+        {post.contact && <ContactBadge contact={post.contact} />}
+        {canSaveAuthor && (
+          <button
+            type="button"
+            onClick={onSaveAuthor}
+            aria-label={`Save to CRM: ${post.authorDisplayName}`}
+            className="ml-auto min-h-6 text-sm font-semibold text-accent underline-offset-4 hover:underline"
+          >
+            Save to CRM
+          </button>
+        )}
       </div>
 
       {post.title && <p className="mt-2 font-medium">{post.title}</p>}

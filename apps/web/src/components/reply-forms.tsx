@@ -1,8 +1,13 @@
-import { manualReplyUrl, type ConnectedAccount, type FeedPost } from '@social-crm/core';
+import {
+  manualReplyUrl,
+  type ConnectedAccount,
+  type ContactSummary,
+  type FeedPost,
+} from '@social-crm/core';
 import { useState } from 'react';
 import { ApiError } from '../lib/api-client';
 import { PLATFORM_LABELS } from '../lib/labels';
-import { createDraft, useReply, type Draft } from '../lib/queries';
+import { createDraft, useRecordInteraction, useReply, type Draft } from '../lib/queries';
 import { Button, PRIMARY_BUTTON } from './ui';
 
 const TEXTAREA =
@@ -109,6 +114,27 @@ export function InlineReply({
   );
 }
 
+/** Replies made on the platform are invisible to this app, so the user has to say so. */
+function MarkInteracted({ contact }: { contact: ContactSummary }) {
+  const interaction = useRecordInteraction(contact.id);
+  return (
+    <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3 text-sm">
+      <p role="status" className="text-muted">
+        {interaction.isSuccess
+          ? `Interaction with ${contact.displayName} logged.`
+          : interaction.isError
+            ? `Couldn't log it. ${interaction.error.message}`
+            : `Did you reply to ${contact.displayName}?`}
+      </p>
+      {!interaction.isSuccess && (
+        <Button disabled={interaction.isPending} onClick={() => interaction.mutate()}>
+          Mark interacted
+        </Button>
+      )}
+    </div>
+  );
+}
+
 export function ManualReply({
   post,
   draft,
@@ -119,6 +145,7 @@ export function ManualReply({
   onDraftChange: (text: string) => void;
 }) {
   const [copyResult, setCopyResult] = useState('');
+  const [hasOpenedPlatform, setHasOpenedPlatform] = useState(false);
   const platform = PLATFORM_LABELS[post.platform];
   const draftTravelsInLink = post.platform === 'x';
 
@@ -167,11 +194,13 @@ export function ManualReply({
           href={manualReplyUrl(post, draft)}
           target="_blank"
           rel="noopener noreferrer"
+          onClick={() => setHasOpenedPlatform(true)}
           className={PRIMARY_BUTTON}
         >
           Open in {platform}
         </a>
       </div>
+      {hasOpenedPlatform && post.contact && <MarkInteracted contact={post.contact} />}
     </div>
   );
 }
