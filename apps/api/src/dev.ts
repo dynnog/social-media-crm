@@ -3,6 +3,7 @@ import { createServer } from 'node:net';
 import { createFetchClient, VaultError } from '@social-crm/core';
 import {
   createDatabase,
+  DatabaseInUseError,
   createRepositories,
   ensureLocalUser,
   openLocalDatabase,
@@ -40,13 +41,22 @@ async function openDatabase({ database, platforms }: Config): Promise<DatabaseCo
   return connection;
 }
 
+/** Exits with only the message of a problem that the user can solve. */
+function explain(error: unknown): never {
+  const isExpected =
+    error instanceof ConfigError ||
+    error instanceof VaultError ||
+    error instanceof DatabaseInUseError;
+  if (!isExpected) throw error;
+  console.error(`Can't start the API: ${error.message}`);
+  process.exit(1);
+}
+
 function loadConfig(): Config {
   try {
     return readConfig(process.env);
   } catch (error) {
-    if (!(error instanceof ConfigError || error instanceof VaultError)) throw error;
-    console.error(`Can't start the API: ${error.message}`);
-    process.exit(1);
+    return explain(error);
   }
 }
 
@@ -58,7 +68,7 @@ const callbackHostsOf = ({ platforms }: Config): string[] =>
 
 const config = loadConfig();
 await assertPortFree(config.port);
-const { db, close } = await openDatabase(config);
+const { db, close } = await openDatabase(config).catch(explain);
 
 const reportError = (error: unknown) => app.log.error({ err: error }, 'Background work failed');
 const services = createRuntime({

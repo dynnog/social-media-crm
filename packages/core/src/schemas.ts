@@ -282,6 +282,13 @@ export type TriagePostInput = z.input<typeof triagePostInputSchema>;
 export const listCommentsInputSchema = z.object({ userId: id, postId: id, ...pageInput });
 export type ListCommentsInput = z.input<typeof listCommentsInputSchema>;
 
+export const listUnansweredInputSchema = z.object({
+  userId: id,
+  postId: id,
+  limit: pageInput.limit,
+});
+export type ListUnansweredInput = z.input<typeof listUnansweredInputSchema>;
+
 export const replyInputSchema = z.object({
   userId: id,
   /** The account the reply is sent from. */
@@ -378,6 +385,11 @@ export const listContactsInputSchema = z.object({
   userId: id,
   /** Looked for in names, notes and handles, ignoring case. */
   search: z.string().trim().max(200).optional(),
+  /**
+   * False leaves the notes out of the search. For callers who may not read them, because
+   * searching for a word also reveals whether it is there.
+   */
+  searchNotes: z.boolean().default(true),
   tag: tagSchema.optional(),
   /** Only contacts without an interaction for this many days, longest first. */
   staleDays: z.int().min(1).max(3_650).optional(),

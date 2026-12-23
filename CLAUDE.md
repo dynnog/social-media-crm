@@ -1,7 +1,7 @@
 # Social Media CRM
 
 A cross-platform CRM for creators: one feed, one reply box and one contact list across
-their social accounts, with AI briefings. An MCP server is planned. Personal use first.
+their social accounts, with AI briefings and a read-only MCP server. Personal use first.
 
 ## Non-negotiable rules
 
@@ -24,10 +24,11 @@ their social accounts, with AI briefings. An MCP server is planned. Personal use
 | `packages/core` | Domain types, Zod schemas, errors, reply policy, pipelines, AI providers, token vault, OAuth logins, `PlatformAdapter`, repository ports, mock and live adapters. Runs anywhere: web APIs such as `fetch` and `crypto.subtle` only, no Node APIs. | nothing internal |
 | `packages/db` | Drizzle schema, migrations, Postgres and PGlite clients, repository implementations, seed | `core` |
 | `apps/api` | Business logic in `src/services`; `src/runtime.ts` builds the services from the config; Fastify server in `src/server.ts`; local entry point `src/dev.ts`, which also starts `src/scheduler.ts` | `core` (`db` only in `dev.ts` and tests) |
+| `apps/mcp` | Read-only MCP server for agents, over stdio (`src/stdio.ts`) and HTTP (`src/http.ts`) | `core`, `api` (`db` only in `startup.ts` and tests) |
 | `apps/web` | Next.js app: feed (`/`) with comments, accounts and sync, contacts (`/contacts`) as a list or a pipeline board, and AI briefings and drafts (`/briefings`). Talks to `apps/api` over HTTP. | `core` |
 
-Planned, not started: `apps/desktop` (Tauri), `apps/mobile` (Expo), `apps/mcp`. Clients use the
-HTTP API or call `createRuntime()` from `apps/api`; none reimplement its logic.
+Planned, not started: `apps/desktop` (Tauri), `apps/mobile` (Expo). Clients use the HTTP API or
+call `createServices()` or `createRuntime()` from `apps/api`; none reimplement its logic.
 
 **Route handlers hold no logic.** They turn a request into service input, call one service method
 and return the result. Rules, pagination and ownership checks belong in `src/services`, so MCP
@@ -43,6 +44,7 @@ pnpm dev            # API on http://localhost:4000, web on http://localhost:3000
 pnpm typecheck      # also: pnpm -r typecheck
 pnpm test           # needs neither Docker nor a build
 pnpm build
+pnpm mcp:http       # MCP on http://127.0.0.1:4100/mcp, needs MCP_AUTH_TOKEN
 
 pnpm db:generate --name=<change>   # after editing packages/db/src/schema.ts
 ```
@@ -51,8 +53,11 @@ pnpm db:generate --name=<change>   # after editing packages/db/src/schema.ts
 
 `pnpm dev` needs no Docker and no `.env`. Without `DATABASE_URL` (or with `USE_PGLITE=true`) the
 API keeps a PGlite database in `.data/pglite`, and migrates and seeds it on every start. Your
-replies and edits are kept. To start over, stop the server and delete `.data`. Only one process
-may open that directory at a time.
+replies and edits are kept. To start over, stop the server and delete `.data`.
+
+Only one process may open that directory at a time: PGlite does not notice a second one, and saved
+data gets lost. `.data/pglite.lock` guards against that, so always open it through `packages/db`.
+Stop `pnpm dev` before starting the MCP server, and the other way round, or use Postgres for both.
 
 To use Postgres instead, copy `.env.example` to `.env`, uncomment `DATABASE_URL`, then run
 `pnpm db:up`, `pnpm db:migrate` and `pnpm db:seed`. The API does not migrate or seed Postgres.
@@ -134,6 +139,46 @@ every other filter. Each feed page has `needsReplyCount`, the total under the ot
 - **Morning briefing:** `generateScheduledBriefing()` decides whether one is due, and a unique index
   allows one for each user and day. The scheduler only calls it every minute, and only from `dev.ts`.
 - **Stored briefings** are parsed when read, so new fields in their schemas must be optional.
+
+## MCP server
+
+| Tools | Resources |
+| --- | --- |
+| `get_master_feed`, `get_unanswered_comments`, `get_post_comments`, `get_crm_contacts`, `get_crm_contact`, `get_post_performance`, `get_ai_briefing`, `get_connected_accounts` | `crm://briefing/latest`, `crm://triage/unanswered`, `crm://contacts/follow-ups-due` |
+
+- **Read-only, three times over.** `ReadServices` in `reader.ts` only has methods that read, the
+  services get no platforms and only the mock AI, and `openReadOnlyDatabase()` makes Postgres
+  refuse changes. It never creates or migrates a database: `pnpm dev` or `pnpm db:migrate` does.
+  Do not add tools that write, sync or generate without the owner's approval.
+- **No logic here.** `reader.ts` calls the services and leaves out what agents should not see.
+- **Private notes** are left out unless `MCP_ALLOW_PRIVATE_NOTES=true`. The search then skips them
+  too (`searchNotes: false`), because a match would reveal what they say. Follow-up notes are shown.
+- **stdout belongs to the protocol.** Log only with `log()` in `startup.ts`, which writes to stderr.
+- **HTTP** keeps no sessions. In this order, it checks the host and origin (403), the bearer token
+  (401), the method (405) and the size of the body (413, over 64 KB). It does not start without a
+  strong `MCP_AUTH_TOKEN`. Only `GET /health` is open.
+- **Secrets:** it reads only the `MCP_*` settings and where the database is, never keys of
+  platforms or AI.
+
+**Claude Desktop** starts it by itself. Run `pnpm build` once and after each update, add this to
+`claude_desktop_config.json` with the full path, and restart Claude Desktop. Call `node` directly,
+because package managers can print to stdout. Settings such as `ADAPTER_MODE` go into `"env"`.
+
+```json
+{
+  "mcpServers": {
+    "social-crm": { "command": "node", "args": ["C:/path/to/social-media-crm/apps/mcp/dist/stdio.js"] }
+  }
+}
+```
+
+**Claude Code:** `claude mcp add social-crm -- node C:/path/to/social-media-crm/apps/mcp/dist/stdio.js`
+
+**Agents that connect to a URL** (Muse, Grok Bot, Claude Duet, OpenAI Dots) need `pnpm mcp:http`, a
+tunnel with HTTPS to port 4100 such as Tailscale or Cloudflare, and its name in
+`MCP_ALLOWED_HOSTS`. Give the agent `https://<name>/mcp` and the header
+`Authorization: Bearer <MCP_AUTH_TOKEN>`. There is no OAuth yet, so an agent that cannot send a
+header cannot connect.
 
 ## Contacts
 

@@ -425,7 +425,9 @@ it.each([
   `ANTHROPIC_API_KEY=${API_KEY}`,
   `anthropic_api_key: 'plain-SECRET'`,
   `failed with ${API_KEY} attached`,
-])('redacts the API key in %j', (text) => {
+  `MCP_AUTH_TOKEN=${'SECRET'.repeat(8)}`,
+  `{"mcp_auth_token":"SECRET"}`,
+])('redacts the secret in %j', (text) => {
   expect(redactSecrets(text)).toContain('[redacted]');
   expect(redactSecrets(text)).not.toContain('SECRET');
 });

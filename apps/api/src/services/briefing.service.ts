@@ -3,6 +3,7 @@ import {
   decodeCursor,
   finishDraft,
   generateBriefingInputSchema,
+  getPerformanceInputSchema,
   groundBriefing,
   listBriefingsInputSchema,
   NotFoundError,
@@ -16,15 +17,17 @@ import {
   type BriefingRepository,
   type ContactRepository,
   type GenerateBriefingInput,
+  type GetPerformanceInput,
   type ListBriefingsInput,
   type Page,
+  type PlatformPerformance,
   type PostRepository,
   type RepurposeInput,
   type RepurposeRequest,
   type RepurposeResult,
   type SourcePlatform,
 } from '@social-crm/core';
-import { assembleContext } from './briefing-context.js';
+import { assembleContext, assemblePerformance } from './briefing-context.js';
 import { parseInput } from './parse-input.js';
 
 export interface BriefingSchedule {
@@ -55,6 +58,8 @@ export interface BriefingService {
   /** Newest first. */
   listBriefings(input: ListBriefingsInput): Promise<Page<AiBriefing>>;
   getLatestBriefing(input: GenerateBriefingInput): Promise<AiBriefing | null>;
+  /** The same comparison as in a briefing, about right now and without any AI. */
+  getPerformance(input: GetPerformanceInput): Promise<PlatformPerformance[]>;
   /**
    * Suggests posts for other platforms, based on a stored post or on pasted content. They
    * are returned and not stored.
@@ -86,7 +91,7 @@ export function createBriefingService(deps: {
   schedule: BriefingSchedule;
   now: () => Date;
 }): BriefingService {
-  const { posts, briefings, ai, schedule, now } = deps;
+  const { accounts, posts, briefings, ai, schedule, now } = deps;
   const generating = new Set<string>();
 
   async function generate(userId: string, kind: BriefingKind, at: Date): Promise<AiBriefing | null> {
@@ -168,6 +173,11 @@ export function createBriefingService(deps: {
       const { userId } = parseInput(generateBriefingInputSchema, input);
       const [latest] = await briefings.list({ userId, after: null, limit: 1 });
       return latest ?? null;
+    },
+
+    async getPerformance(input) {
+      const { userId } = parseInput(getPerformanceInputSchema, input);
+      return assemblePerformance(posts, userId, await accounts.list(userId));
     },
 
     async repurposeContent(input) {

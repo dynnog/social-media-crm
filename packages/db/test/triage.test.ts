@@ -134,6 +134,22 @@ describe('unanswered comments', () => {
     expect(await count({ userId: OTHER_USER })).toBe(0);
   });
 
+  it('lists the waiting ones of all posts or of one, newest first', async () => {
+    await store(owned, { key: 'a', at: 1 }, { key: 'b', at: 2 }, { key: 'c', at: 3 });
+    await store(owned, { key: 'answer', at: 4, isOwn: true, parent: 'b' });
+    await store(mention, { key: 'd', at: 5 });
+    await store(watched, { key: 'e', at: 6 });
+    const list = async (limit: number, post?: string) => {
+      const { total, newest } = await repositories.posts.listUnanswered(SEED_USER_ID, limit, post);
+      return [total, newest.map(({ comment: { body } }) => body)];
+    };
+    expect(await list(10)).toEqual([3, ['d', 'c', 'a']]);
+    expect(await list(10, owned)).toEqual([2, ['c', 'a']]);
+    expect(await list(1, owned)).toEqual([2, ['c']]);
+    expect(await list(10, watched)).toEqual([0, []]);
+    expect((await repositories.posts.listUnanswered(OTHER_USER, 10, owned)).total).toBe(0);
+  });
+
   it('combines with the other filters and the cursor', async () => {
     for (const id of [owned, mention]) await store(id, { key: 'a', at: 1 });
     const list = async (query: object) =>

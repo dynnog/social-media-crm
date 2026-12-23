@@ -1,0 +1,33 @@
+{
+  "name": "@social-crm/mcp",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "@social-crm/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "start:stdio": "tsx --conditions=@social-crm/source --env-file-if-exists=../../.env src/stdio.ts",
+    "start:http": "tsx --conditions=@social-crm/source --env-file-if-exists=../../.env src/http.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@social-crm/api": "workspace:*",
+    "@social-crm/core": "workspace:*",
+    "@social-crm/db": "workspace:*",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "tsx": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

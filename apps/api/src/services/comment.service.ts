@@ -5,6 +5,7 @@ import {
   decodeCursor,
   DomainError,
   listCommentsInputSchema,
+  listUnansweredInputSchema,
   manualReplyUrl,
   NotFoundError,
   replyInputSchema,
@@ -17,11 +18,13 @@ import {
   type CommentThread,
   type ContactRepository,
   type ListCommentsInput,
+  type ListUnansweredInput,
   type PostRepository,
   type ReplyAttempt,
   type ReplyInput,
   type ReplyOutboxRepository,
   type ReplyRequest,
+  type ThreadComment,
   type UnifiedComment,
   type UnifiedPost,
 } from '@social-crm/core';
@@ -33,6 +36,12 @@ export interface CommentService {
    * the post can be answered. Nesting is given by `parentCommentId`.
    */
   listComments(input: ListCommentsInput): Promise<CommentThread>;
+
+  /**
+   * The newest comments on a post that still need a reply, by the rule at
+   * `FeedPost.unansweredCount`. Empty if there is no such post.
+   */
+  listUnanswered(input: ListUnansweredInput): Promise<ThreadComment[]>;
 
   /**
    * Publishes a reply from the chosen account and stores it. Rejects before
@@ -151,6 +160,12 @@ export function createCommentService(deps: {
           manualReplyUrl: manualReplyUrl(post),
         },
       };
+    },
+
+    async listUnanswered(input) {
+      const { userId, postId, limit } = parseInput(listUnansweredInputSchema, input);
+      const { newest } = await deps.posts.listUnanswered(userId, limit, postId);
+      return newest.map(({ comment }) => comment);
     },
 
     async replyToPost(input) {

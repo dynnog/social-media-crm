@@ -1,7 +1,7 @@
 import { isAbsolute } from 'node:path';
 import { VaultError } from '@social-crm/core';
 import { describe, expect, it } from 'vitest';
-import { ConfigError, readConfig } from '../src/config.js';
+import { ConfigError, readConfig, readDatabaseConfig } from '../src/config.js';
 
 const url = 'postgres://localhost/crm';
 const TOKEN_ENCRYPTION_KEY = 'ab'.repeat(32);
@@ -124,6 +124,23 @@ describe('platform mode', () => {
     expect(attempt).toThrow(/META_APP/);
     expect(attempt).not.toThrow(/hunter2/);
     expect(() => readConfig({ ...live, X_CLIENT_SECRET: 's' })).toThrow(ConfigError);
+  });
+});
+
+describe('the database alone', () => {
+  it('is read the same way, without needing any other secret', () => {
+    for (const env of [
+      {},
+      { ADAPTER_MODE: 'live', TOKEN_ENCRYPTION_KEY: 'ab'.repeat(32) },
+      { PGLITE_DATA_DIR: 'elsewhere' },
+      { DATABASE_URL: 'postgres://localhost/crm' },
+      { DATABASE_URL: 'postgres://localhost/crm', USE_PGLITE: 'true' },
+    ]) {
+      expect(readDatabaseConfig(env)).toEqual(readConfig(env).database);
+    }
+    expect(readDatabaseConfig({ ADAPTER_MODE: 'live', AI_PROVIDER: 'anthropic' })).toMatchObject({
+      dataDir: expect.stringMatching(/pglite-live$/) as string,
+    });
   });
 });
 

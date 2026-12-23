@@ -355,7 +355,7 @@ export function createRepositories(db: CrmDatabase): Repositories {
       term && handleTerm
         ? or(
             ilike(crmContacts.displayName, term),
-            ilike(crmContacts.notes, term),
+            filter.searchNotes === false ? undefined : ilike(crmContacts.notes, term),
             exists(
               db
                 .select({ id: crmContactHandles.id })
@@ -563,12 +563,18 @@ export function createRepositories(db: CrmDatabase): Repositories {
 
       countUnanswered,
 
-      async listUnanswered(userId, limit) {
+      async listUnanswered(userId, limit, postId) {
         const from = <T extends PgSelect>(query: T) =>
           query
             .innerJoin(unifiedPosts, eq(unifiedPosts.id, incoming.postId))
             .innerJoin(connectedAccounts, eq(connectedAccounts.id, unifiedPosts.connectedAccountId))
-            .where(and(eq(connectedAccounts.userId, userId), isUnanswered));
+            .where(
+              and(
+                eq(connectedAccounts.userId, userId),
+                postId === undefined ? undefined : eq(incoming.postId, postId),
+                isUnanswered,
+              ),
+            );
         const [[counted], rows] = await Promise.all([
           from(db.select({ total: count() }).from(incoming).$dynamic()),
           from(

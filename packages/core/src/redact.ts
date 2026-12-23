@@ -1,5 +1,5 @@
 const SECRET_FIELD =
-  /\b(access_token|refresh_token|fb_exchange_token|client_secret|appsecret_proof|code_verifier|token_encryption_key|x-api-key|anthropic_api_key)(["']?\s*[=:]\s*["']?)[^&\s"',}]+/gi;
+  /\b(access_token|refresh_token|fb_exchange_token|client_secret|appsecret_proof|code_verifier|token_encryption_key|x-api-key|anthropic_api_key|mcp_auth_token)(["']?\s*[=:]\s*["']?)[^&\s"',}]+/gi;
 /** Short names, so only when they are clearly URL parameters. */
 const SECRET_PARAMETER = /([?&](?:code|state)=)[^&\s"']+/gi;
 /** Recognizable by themselves, without a name in front. */

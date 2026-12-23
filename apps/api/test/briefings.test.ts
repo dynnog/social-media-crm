@@ -259,6 +259,8 @@ describe('comparing performance', () => {
 
   it('is part of the briefing, for each connected platform', async () => {
     const { context } = await generate();
+    // The same as without a briefing.
+    expect(await services.briefings.getPerformance(USER)).toEqual(context.performance);
     expect(context.performance.map(({ platform }) => platform).sort()).toEqual([
       'facebook',
       'instagram',

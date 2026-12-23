@@ -15,14 +15,16 @@ import type { ReadLimits } from './services/sync.service.js';
 
 const repoRoot = fileURLToPath(new URL('../../..', import.meta.url));
 
-// `KEY=` in an .env file means "not set", not "set to an empty string".
-const optional = z
+export type RawEnv = Record<string, string | undefined>;
+
+/** `KEY=` in an .env file means "not set", not "set to an empty string". */
+export const optional = z
   .string()
   .trim()
   .transform((value) => value || undefined)
   .optional();
 
-const portSchema = z.string().transform(Number).pipe(z.int().min(1).max(65_535));
+export const portSchema = z.string().transform(Number).pipe(z.int().min(1).max(65_535));
 
 const countSchema = (fallback: number) =>
   optional
@@ -49,15 +51,18 @@ function isTimeZone(name: string): boolean {
   }
 }
 
-const envSchema = z.object({
+const databaseEnvSchema = z.object({
   DATABASE_URL: optional,
   USE_PGLITE: optional,
   PGLITE_DATA_DIR: optional,
+  ADAPTER_MODE: optional.pipe(z.enum(ADAPTER_MODES).default('mock')),
+});
+
+const envSchema = databaseEnvSchema.extend({
   API_PORT: optional.transform((port) => port ?? '4000').pipe(portSchema),
   WEB_ORIGINS: optional
     .transform((origins) => (origins ?? 'http://localhost:3000,http://127.0.0.1:3000').split(','))
     .pipe(z.array(originSchema)),
-  ADAPTER_MODE: optional.pipe(z.enum(ADAPTER_MODES).default('mock')),
   TOKEN_ENCRYPTION_KEY: optional,
   META_APP_ID: optional,
   META_APP_SECRET: optional,
@@ -115,10 +120,14 @@ export type AiConfig = { isConfigured: boolean } & (
   | { provider: 'anthropic'; apiKey: string; model: string; maxTokens: number }
 );
 
+export type DatabaseTarget =
+  | { kind: 'postgres'; url: string }
+  | { kind: 'pglite'; dataDir: string };
+
 export interface Config {
   port: number;
   allowedOrigins: string[];
-  database: { kind: 'postgres'; url: string } | { kind: 'pglite'; dataDir: string };
+  database: DatabaseTarget;
   platforms: PlatformConfig;
   xReadLimits: ReadLimits;
   ai: AiConfig;
@@ -192,20 +201,29 @@ function readPlatforms(env: Env): PlatformConfig {
   };
 }
 
-export function readConfig(env: Record<string, string | undefined>): Config {
-  const result = envSchema.safeParse(env);
+/** Reports what is wrong as a `ConfigError`. */
+export function parseEnv<Schema extends z.ZodType>(schema: Schema, env: RawEnv): z.output<Schema> {
+  const result = schema.safeParse(env);
   if (!result.success) throw new ConfigError(z.prettifyError(result.error));
-  const parsed = result.data;
+  return result.data;
+}
+
+/** Reads only where the data is. For programs that have no use for the other secrets. */
+export function readDatabaseConfig(env: RawEnv): DatabaseTarget {
+  const parsed = parseEnv(databaseEnvSchema, env);
   // Demo and real data never share a database.
   const defaultDataDir = parsed.ADAPTER_MODE === 'live' ? '.data/pglite-live' : '.data/pglite';
-  const usePglite = parsed.USE_PGLITE === 'true' || !parsed.DATABASE_URL;
+  return parsed.USE_PGLITE === 'true' || !parsed.DATABASE_URL
+    ? { kind: 'pglite', dataDir: resolve(repoRoot, parsed.PGLITE_DATA_DIR ?? defaultDataDir) }
+    : { kind: 'postgres', url: parsed.DATABASE_URL };
+}
+
+export function readConfig(env: RawEnv): Config {
+  const parsed = parseEnv(envSchema, env);
   return {
     port: parsed.API_PORT,
     allowedOrigins: parsed.WEB_ORIGINS,
-    database:
-      usePglite || !parsed.DATABASE_URL
-        ? { kind: 'pglite', dataDir: resolve(repoRoot, parsed.PGLITE_DATA_DIR ?? defaultDataDir) }
-        : { kind: 'postgres', url: parsed.DATABASE_URL },
+    database: readDatabaseConfig(env),
     platforms: readPlatforms(parsed),
     xReadLimits: { perSync: parsed.X_MAX_READS_PER_SYNC, perDay: parsed.X_MAX_READS_PER_DAY },
     ai: readAi(parsed),

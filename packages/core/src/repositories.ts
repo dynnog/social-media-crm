@@ -79,10 +79,14 @@ export interface PostRepository {
   countNeedingReply(filter: FeedFilter): Promise<number>;
   /** The `unansweredCount` of each post that has any. */
   countUnanswered(postIds: readonly string[]): Promise<Map<string, number>>;
-  /** Every unanswered comment of the user: how many, and the newest `limit` with their posts. */
+  /**
+   * Every unanswered comment of the user, or only those on one post: how many, and the
+   * newest `limit` with their posts.
+   */
   listUnanswered(
     userId: string,
     limit: number,
+    postId?: string,
   ): Promise<{ total: number; newest: { comment: ThreadComment; post: UnifiedPost }[] }>;
   /**
    * Marks every comment stored so far as handled. One that is stored later counts as
@@ -139,6 +143,8 @@ export interface ContactFilter {
   userId: string;
   /** Found in the name, the notes or a handle, ignoring case. */
   search?: string | undefined;
+  /** False leaves the notes out of the search. */
+  searchNotes?: boolean | undefined;
   tag?: string | undefined;
   /** With at least one of these tags. */
   anyTag?: readonly string[] | undefined;

@@ -205,6 +205,14 @@ describe('listing contacts', () => {
     expect((await names({ search })).sort()).toEqual(expected);
   });
 
+  it.each([
+    ['photo', []],
+    ['ben', ['Ben']],
+    ['lens', ['Ana Lima', 'Cleo']],
+  ])('leaves the notes out of a search for %j if asked to', async (search, expected) => {
+    expect((await names({ search, searchNotes: false })).sort()).toEqual(expected);
+  });
+
   it('filters by tag, and together with a search', async () => {
     expect((await names({ tag: 'vip' })).sort()).toEqual(['Ana Lima', 'Ben']);
     expect(await names({ tag: 'vip', search: 'ana' })).toEqual(['Ana Lima']);

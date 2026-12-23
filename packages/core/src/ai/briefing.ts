@@ -83,6 +83,8 @@ export const briefingContextSchema = z.object({
   ),
 });
 export type BriefingContext = z.output<typeof briefingContextSchema>;
+/** How the latest posts on a platform did, compared with those before them. */
+export type PlatformPerformance = BriefingContext['performance'][number];
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 
@@ -158,6 +160,9 @@ export const latestBriefingSchema = z.object({ briefing: aiBriefingSchema.nullab
 
 export const generateBriefingInputSchema = z.object({ userId: id });
 export type GenerateBriefingInput = z.input<typeof generateBriefingInputSchema>;
+
+export const getPerformanceInputSchema = z.object({ userId: id });
+export type GetPerformanceInput = z.input<typeof getPerformanceInputSchema>;
 
 export const listBriefingsInputSchema = z.object({
   userId: id,

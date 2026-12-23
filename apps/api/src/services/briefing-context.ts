@@ -9,6 +9,7 @@ import {
   type CrmContact,
   type FeedPost,
   type Platform,
+  type PlatformPerformance,
   type PostRepository,
 } from '@social-crm/core';
 
@@ -52,7 +53,7 @@ const oneDecimal = (value: number): number => Math.round(value * 10) / 10;
 export function comparePerformance(
   platform: Platform,
   newestFirst: readonly FeedPost[],
-): BriefingContext['performance'][number] | null {
+): PlatformPerformance | null {
   const measured = newestFirst.filter(
     ({ metrics }) => metrics && Object.values(metrics).some((value) => value !== null),
   );
@@ -87,6 +88,30 @@ export function comparePerformance(
   };
 }
 
+/** For each platform with an account and something to measure. */
+export async function assemblePerformance(
+  posts: PostRepository,
+  userId: string,
+  accounts: readonly { platform: Platform }[],
+): Promise<PlatformPerformance[]> {
+  const platforms = [...new Set(accounts.map((account) => account.platform))];
+  const performance = await Promise.all(
+    platforms.map(async (platform) =>
+      comparePerformance(
+        platform,
+        await posts.listFeed({
+          userId,
+          platforms: [platform],
+          feedSourceTypes: ['owned'],
+          after: null,
+          limit: MAX_RECENT_POSTS + MAX_BASELINE_POSTS,
+        }),
+      ),
+    ),
+  );
+  return performance.filter((item) => item !== null);
+}
+
 /** Gathers what a briefing is about from the database. Never contacts a platform. */
 export async function assembleContext(
   { accounts, posts, contacts }: {
@@ -112,21 +137,7 @@ export async function assembleContext(
       contacts.countByStage(userId),
     ]);
 
-  const platforms = [...new Set(accountList.map((account) => account.platform))];
-  const performance = await Promise.all(
-    platforms.map(async (platform) =>
-      comparePerformance(
-        platform,
-        await posts.listFeed({
-          userId,
-          platforms: [platform],
-          feedSourceTypes: ['owned'],
-          after: null,
-          limit: MAX_RECENT_POSTS + MAX_BASELINE_POSTS,
-        }),
-      ),
-    ),
-  );
+  const performance = await assemblePerformance(posts, userId, accountList);
 
   // Each contact is mentioned once, for the most pressing reason.
   const mentioned = new Set<string>();
@@ -189,6 +200,6 @@ export async function assembleContext(
     ),
     outOfTouch: mentionQuiet(important),
     pipeline,
-    performance: performance.filter((item) => item !== null),
+    performance,
   };
 }

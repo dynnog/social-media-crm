@@ -14,9 +14,12 @@ export interface DatabaseConnection {
 
 export function createDatabase(
   url: string,
-  options: { maxConnections?: number } = {},
+  options: { maxConnections?: number; readOnly?: boolean } = {},
 ): DatabaseConnection {
-  const client = postgres(url, { max: options.maxConnections ?? 10 });
+  const client = postgres(url, {
+    max: options.maxConnections ?? 10,
+    ...(options.readOnly && { connection: { default_transaction_read_only: true } }),
+  });
   return { db: drizzle(client, { schema }), close: () => client.end({ timeout: 5 }) };
 }
 
