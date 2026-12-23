@@ -150,6 +150,30 @@ describe('LiveMetaAdapter on Instagram', () => {
     );
   });
 
+  it('leaves out posts from before the time asked for', async () => {
+    const at = (id: string, timestamp: string) => ({ ...igMedia, id, timestamp });
+    const data = [
+      at('new', '2026-06-01T10:00:00+0000'),
+      at('edge', '2026-05-29T12:00:00+0000'),
+      at('old', '2026-05-29T11:59:59+0000'),
+    ];
+    const { adapter } = setUp(() => ({
+      body: {
+        business_discovery: { username: 'a', media: { data, paging: { cursors: { after: 'QVF=' } } } },
+      },
+    }));
+    const watch = { sourceType: 'watchlist' as const, watchedHandle: 'a', limit: 10 };
+    const page = await adapter.fetchPosts(instagram, { ...watch, since: '2026-05-29T12:00:00.000Z' });
+    expect(page.items.map((post) => post.platformPostId)).toEqual(['new', 'edge']);
+    expect(page.metrics.map((metric) => metric.postId)).toEqual(page.items.map((post) => post.id));
+    // Everything on the next page is older still.
+    expect(page.nextCursor).toBeNull();
+
+    const all = await adapter.fetchPosts(instagram, watch);
+    expect(all.items).toHaveLength(3);
+    expect(all.nextCursor).toBe('QVF=');
+  });
+
   it('does not let a handle or cursor alter the Business Discovery query', async () => {
     const { adapter, requests } = setUp(() => ({ body: { business_discovery: { username: 'a' } } }));
     const watch = { sourceType: 'watchlist' as const, limit: 10 };

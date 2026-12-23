@@ -1,4 +1,5 @@
 import {
+  linkedInProfileUrl,
   WATCHLIST_PLATFORMS,
   WATCHLIST_TAG,
   type ContactSummary,
@@ -16,6 +17,7 @@ import {
   tagLabel,
 } from '../../lib/labels';
 import { PlatformIcon } from '../platform-icon';
+import { SocialLink } from '../social-link';
 
 const MAX_FEED_TAGS = 3;
 
@@ -46,12 +48,31 @@ export function TagBadge({ tag }: { tag: string }) {
   );
 }
 
-export function HandleBadge({ platform, handle }: CrmContactHandle) {
+export function HandleBadge({
+  platform,
+  handle,
+  isLink = true,
+}: CrmContactHandle & {
+  /** Turn off inside something that is clicked itself. */
+  isLink?: boolean;
+}) {
+  const isLinkedIn = platform === 'linkedin';
   return (
     <span className="inline-flex max-w-full items-center gap-1.5 text-sm">
       <PlatformIcon platform={platform} />
       <span className="sr-only">{PLATFORM_LABELS[platform]}</span>
-      <span className="truncate">@{handle}</span>
+      {isLinkedIn && isLink ? (
+        <SocialLink
+          url={linkedInProfileUrl(handle)}
+          title="LinkedIn"
+          // Above the button that covers a contact's card.
+          className="relative z-1 truncate text-accent underline-offset-4 hover:underline"
+        >
+          {handle}
+        </SocialLink>
+      ) : (
+        <span className="truncate">{isLinkedIn ? handle : `@${handle}`}</span>
+      )}
     </span>
   );
 }
@@ -65,7 +86,7 @@ export function WatchlistNote({ platforms }: { platforms: readonly Platform[] })
     <p className="text-xs text-muted">
       {isRead
         ? 'Each sync adds their new Instagram, Threads and X posts to your Watchlist feed.'
-        : 'Add an Instagram, Threads or X handle, so that sync has posts to read.'}
+        : 'Feed sync pulls public Instagram Business/Creator, Threads and X posts. Add one of those handles.'}
     </p>
   );
 }

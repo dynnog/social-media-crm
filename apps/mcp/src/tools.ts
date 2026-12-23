@@ -92,6 +92,12 @@ export function registerTools(
         .describe("owned: the user's posts. mention: posts that mention them. watchlist: watched accounts."),
       contactId: z.uuid().optional().describe('Only posts by this contact'),
       needsReply: z.boolean().optional().describe('Only posts with unanswered comments'),
+      sinceDays: z
+        .int()
+        .min(1)
+        .max(365)
+        .optional()
+        .describe('Only posts from this many days up to now'),
       limit: limit(20, MAX_PAGE),
       cursor,
     },

@@ -1,6 +1,7 @@
-import { WATCHLIST_TAG, type CrmContact } from '@social-crm/core';
+import type { CrmContact } from '@social-crm/core';
 import { describeInteraction } from '../../lib/labels';
-import { FollowUpBadge, HandleBadge, StageBadge, TagBadge, WatchlistNote } from './badges';
+import { FollowUpBadge, HandleBadge, StageBadge, TagBadge } from './badges';
+import { FeedToggle } from './feed-toggle';
 
 export function ContactCard({ contact, onOpen }: { contact: CrmContact; onOpen: () => void }) {
   return (
@@ -46,9 +47,7 @@ export function ContactCard({ contact, onOpen }: { contact: CrmContact; onOpen: 
           ))}
         </ul>
       )}
-      {contact.tags.includes(WATCHLIST_TAG) && (
-        <WatchlistNote platforms={contact.handles.map(({ platform }) => platform)} />
-      )}
+      <FeedToggle contact={contact} />
     </article>
   );
 }

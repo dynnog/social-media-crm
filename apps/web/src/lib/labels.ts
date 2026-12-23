@@ -20,6 +20,12 @@ export const AVAILABLE_PLATFORMS = [
   'x',
 ] as const satisfies readonly Platform[];
 
+/** Where a contact can have a handle. */
+export const CONTACT_PLATFORMS = [
+  ...AVAILABLE_PLATFORMS,
+  'linkedin',
+] as const satisfies readonly Platform[];
+
 export const SOURCE_LABELS: Record<FeedSourceType, string> = {
   owned: 'My posts',
   mention: 'Mentions',

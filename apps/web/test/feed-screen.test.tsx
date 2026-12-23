@@ -610,6 +610,33 @@ describe('needs reply', () => {
     await waitFor(() => expect(bodies()).toEqual(['Body of ig_owned', 'Body of st_mention']));
   });
 
+  it('can show only the last 3 days, together with the other filters', async () => {
+    const fresh = {
+      ...makePost(instagram, 'ig_fresh', 'watchlist'),
+      publishedAt: new Date(Date.now() - 86_400_000).toISOString(),
+    };
+    const api = installFakeApi({ accounts, posts: [fresh, ...posts], comments });
+    const user = renderScreen();
+    await waitForFeed();
+    const pill = screen.getByRole('button', { name: 'Last 3 days' });
+    expect(pill).toHaveAttribute('aria-pressed', 'false');
+    expect(api.to(/feed/).at(-1)?.url.searchParams.has('sinceDays')).toBe(false);
+
+    await user.click(pill);
+    await waitFor(() => expect(bodies()).toEqual(['Body of ig_fresh']));
+    expect(pill).toHaveAttribute('aria-pressed', 'true');
+    expect(api.to(/feed/).at(-1)?.url.searchParams.get('sinceDays')).toBe('3');
+    await user.click(screen.getByRole('button', { name: 'Watchlist' }));
+    await waitFor(() =>
+      expect(api.to(/feed/).at(-1)?.url.search).toMatch(/feedSourceType=watchlist.*sinceDays=3/),
+    );
+    await user.click(screen.getByRole('button', { name: 'My posts' }));
+    expect(await screen.findByText('No posts match these filters')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Reset filters' }));
+    await waitFor(() => expect(bodies()).toHaveLength(posts.length + 1));
+    expect(pill).toHaveAttribute('aria-pressed', 'false');
+  });
+
   it('opens filtered from a link, until the filter is turned off', async () => {
     window.history.replaceState(null, '', '/?needsReply=true');
     installFakeApi({ accounts, posts, comments });

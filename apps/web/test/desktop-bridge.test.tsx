@@ -13,6 +13,7 @@ import {
   isTauriDesktop,
   openExternalOrSocialWebview,
   sendDesktopNotification,
+  setNotificationsEnabled,
   SOCIAL_HOSTS,
 } from '../src/lib/desktop-bridge';
 import { installFakeApi, makeAccount, makeBriefing, makeComment, makeContact, makePost } from './fake-api';
@@ -121,6 +122,17 @@ describe('in a browser', () => {
     expect(await sendDesktopNotification({ title: 'a', body: 'b' })).toBe(false);
   });
 
+  it.each(['javascript:alert(1)', 'data:text/html,hi', 'file:///C:/x', 'not a link', ''])(
+    'never opens %j',
+    async (url) => {
+      await openExternalOrSocialWebview(url);
+      startDesktop();
+      await openExternalOrSocialWebview(url);
+      expect(openTab).not.toHaveBeenCalled();
+      expect(invoke).not.toHaveBeenCalled();
+    },
+  );
+
   it('does not even load what the notifier needs', async () => {
     const api = installFakeApi({ accounts: [], posts: [] });
     render(
@@ -202,6 +214,33 @@ describe('in the desktop app', () => {
     expect(screen.getByRole('switch')).not.toBeChecked();
     await userEvent.click(screen.getByRole('switch'));
     expect(screen.getByRole('switch')).toBeChecked();
+  });
+
+  it.each(['full', 'turned off'])('keeps the switch working while storage is %s', async (problem) => {
+    const refuse = () => {
+      throw new DOMException('No storage', 'SecurityError');
+    };
+    if (problem === 'full') {
+      vi.stubGlobal('localStorage', { getItem: () => null, setItem: refuse, removeItem: refuse });
+      vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: refuse, removeItem: refuse });
+    } else {
+      // Even using it fails then.
+      for (const name of ['localStorage', 'sessionStorage']) {
+        vi.stubGlobal(name, undefined);
+      }
+    }
+    try {
+      render(<SiteNav />);
+      const toggle = screen.getByRole('switch');
+      expect(toggle).toBeChecked();
+      await userEvent.click(toggle);
+      expect(toggle).not.toBeChecked();
+      await userEvent.click(toggle);
+      expect(toggle).toBeChecked();
+    } finally {
+      vi.unstubAllGlobals();
+      setNotificationsEnabled(true);
+    }
   });
 
   it('says so if notifications are not allowed', async () => {
@@ -322,6 +361,23 @@ describe('the notifier', () => {
     await loaded();
     await settle();
     expect(shown).not.toHaveBeenCalled();
+  });
+
+  it('still announces each thing once if nothing can be stored', async () => {
+    const setItem = vi.fn(() => {
+      throw new DOMException('Full', 'QuotaExceededError');
+    });
+    vi.stubGlobal('sessionStorage', { getItem: () => null, setItem, removeItem: setItem, clear() {} });
+    serve(1);
+    open();
+    await loaded();
+    serve(2);
+    await reload();
+    await waitFor(() => expect(shown).toHaveBeenCalledTimes(1));
+    await reload();
+    await settle();
+    expect(shown).toHaveBeenCalledTimes(1);
+    expect(setItem).toHaveBeenCalled();
   });
 
   it('survives damaged storage', async () => {

@@ -51,7 +51,7 @@ describe('X login', () => {
   it('builds the authorize URL with %20 between scopes', () => {
     const url = setUp(() => ({})).provider.authorizeUrl({ state: 'st', codeChallenge: 'ch' });
     expect(url.startsWith('https://x.com/i/oauth2/authorize?')).toBe(true);
-    expect(url).toContain('scope=tweet.read%20tweet.write%20users.read%20offline.access');
+    expect(url).toContain('scope=tweet.read%20tweet.write%20users.read%20follows.read%20offline.access');
     expect(paramsOf(url)).toMatchObject({
       response_type: 'code',
       client_id: 'client',

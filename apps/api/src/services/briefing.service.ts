@@ -137,7 +137,7 @@ export function createBriefingService(deps: {
     const text = post.body.trim() || (title ?? '');
     if (!text) throw new ValidationError('This post has no text to work with');
     return {
-      platform: platform === 'twitch' ? 'other' : platform,
+      platform: platform === 'twitch' || platform === 'linkedin' ? 'other' : platform,
       title,
       text,
       url: input.sourceUrl ?? post.externalUrl,

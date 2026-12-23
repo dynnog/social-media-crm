@@ -30,15 +30,19 @@ import {
   fetchContacts,
   fetchFeed,
   generateBriefing,
+  importLinkedInCsv,
+  importXFollowing,
   recordInteraction,
   repurposeContent,
   sendReply,
+  setFeedSelection,
   syncNow,
   triagePost,
   updateContact,
   type ContactFilters,
   type ContactValues,
   type FeedFilters,
+  type FeedSelection,
 } from './api-client';
 
 /** What the user is writing, and the key that identifies it as one reply. */
@@ -240,6 +244,48 @@ export function useUpdateContact(contactId: string, onSaved: () => void = () => 
     onSuccess(contact) {
       contactSaved(queryClient, contact);
       onSaved();
+    },
+  });
+}
+
+/** Until everything that shows contacts has been loaded again. */
+const reloadContacts = (queryClient: QueryClient) =>
+  Promise.all(
+    [CONTACTS_KEY, FEED_KEY, COMMENTS_KEY].map((key) =>
+      queryClient.invalidateQueries({ queryKey: [key] }),
+    ),
+  );
+
+/** Stays pending until the new choice is shown, so that a switch does not jump back. */
+export function useFeedSelection(onSaved: () => void = () => {}) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (selection: FeedSelection) => setFeedSelection(selection),
+    async onSuccess() {
+      await reloadContacts(queryClient);
+      onSaved();
+    },
+  });
+}
+
+export function useImportLinkedIn() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (file: File) => importLinkedInCsv(await file.text()),
+    onSuccess: () => reloadContacts(queryClient),
+  });
+}
+
+export function useImportXFollowing() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: importXFollowing,
+    onSuccess: () => reloadContacts(queryClient),
+    onError(error) {
+      // Shows the prompt to reconnect.
+      if (error instanceof ApiError && error.code === 'AUTH_EXPIRED') {
+        void queryClient.invalidateQueries({ queryKey: ACCOUNTS_KEY });
+      }
     },
   });
 }

@@ -28,7 +28,7 @@ import { DEFAULT_BRIEFING_SCHEDULE } from '../src/index.js';
 import { createRuntime } from '../src/runtime.js';
 import { buildServer } from '../src/server.js';
 import { createCredentialStore } from '../src/services/credential-store.js';
-import type { ReadLimits } from '../src/services/sync.service.js';
+import type { ReadLimits } from '../src/services/x-budget.js';
 
 const WEB = 'http://localhost:3000';
 const vault = createTokenVault('ab'.repeat(32));
@@ -64,6 +64,7 @@ async function startApp(
         oauth: options.oauth ?? { meta: client('meta'), threads: client('threads'), x: client('x') },
       },
       xReadLimits: options.limits ?? { perSync: 1_000, perDay: 1_000 },
+      watchlistWindowDays: 3,
       ai: { provider: 'mock', isConfigured: false },
       briefingSchedule: DEFAULT_BRIEFING_SCHEDULE,
     },
@@ -440,6 +441,74 @@ describe('POST /api/sync', () => {
     ]);
     expect(both.map((response) => response.statusCode).sort()).toEqual([200, 409]);
   });
+});
+
+describe('importing from X', () => {
+  const people = Array.from({ length: 5 }, (_, index) => ({
+    id: String(index),
+    username: `person${index}`,
+    name: `Person ${index}`,
+  }));
+  const importFollowing = async (connectedAccountId: string) =>
+    app.inject({
+      method: 'POST',
+      url: '/api/contacts/import/x-following',
+      payload: { connectedAccountId },
+    });
+
+  it('reads the official endpoint within the limits', async () => {
+    await app.close();
+    await startApp({ limits: { perSync: 100, perDay: 3 } });
+    const id = await connectX();
+    answer = ({ params }) => ({ body: { data: people.slice(0, Number(params['max_results'])) } });
+    expect((await importFollowing(id)).json()).toEqual({
+      imported: 3,
+      skipped: 0,
+      budgetLimited: true,
+    });
+    expect(requests.map(({ path }) => path)).toEqual(['api.x.com/2/users/1000/following']);
+    expect(await repositories.usage.get(day())).toBe(3);
+    // Nothing is left for today, so X is not even asked.
+    expect((await importFollowing(id)).json()).toMatchObject({ imported: 0, budgetLimited: true });
+    expect(requests).toHaveLength(1);
+  });
+
+  it('explains what to do about a login without the permission', async () => {
+    const id = await connectX();
+    answer = () => ({ status: 403, body: { title: 'Forbidden' } });
+    const response = await importFollowing(id);
+    expect(response.statusCode).toBe(502);
+    expect(response.json<{ error: { message: string } }>().error.message).toMatch(/^Reconnect this X/);
+    expect(await repositories.usage.get(day())).toBe(0);
+  });
+});
+
+it('asks X only for recent posts by watched accounts', async () => {
+  await connectX();
+  await repositories.contacts.create({
+    userId: SEED_USER_ID,
+    displayName: 'Fan',
+    notes: '',
+    tags: ['watchlist'],
+    handles: [{ platform: 'x', handle: 'fan' }],
+    pipelineTrack: null,
+    pipelineStage: null,
+    nextFollowUpAt: null,
+    nextFollowUpNote: null,
+  });
+  answer = ({ path }) =>
+    path.includes('/by/username/')
+      ? { body: { data: { id: '2000', username: 'fan', name: 'Fan' } } }
+      : { body: {} };
+  await sync();
+  const starts = requests.map(({ path, params }) => [path.split('/2/')[1], params['start_time']]);
+  expect(starts).toEqual([
+    ['users/1000/tweets', undefined],
+    ['users/1000/mentions', undefined],
+    ['users/by/username/fan', undefined],
+    // Three days before the 1st of June, 12:00.
+    ['users/2000/tweets', '2026-05-29T12:00:00Z'],
+  ]);
 });
 
 describe('token renewal', () => {

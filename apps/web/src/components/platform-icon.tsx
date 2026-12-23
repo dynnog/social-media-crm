@@ -8,6 +8,7 @@ const COLORS: Record<Platform, string> = {
   x: 'text-ink',
   youtube: 'text-ink',
   twitch: 'text-ink',
+  linkedin: 'text-ink',
 };
 
 const GLYPHS: Record<Platform, ReactNode> = {
@@ -28,6 +29,7 @@ const GLYPHS: Record<Platform, ReactNode> = {
   x: <path d="m4.5 4 15 16M19 4 5 20" />,
   youtube: <path d="M3.5 6.5h17v11h-17zM10.5 9.5l4 2.5-4 2.5z" />,
   twitch: <path d="M5 4h14.5v10L15 18.5h-3.5L9 21v-2.5H5zM11 8.5v4M15.5 8.5v4" />,
+  linkedin: <path d="M5 10v9M5 5.5h.01M10.5 19v-9M10.5 14a4 4 0 0 1 8 0v5" />,
 };
 
 /** Decorative: always place it next to the platform's name or label its parent. */

@@ -522,3 +522,222 @@ it.each([
   ]);
   expect(screen.getByRole('link', { current: 'page' })).toHaveTextContent(current);
 });
+
+describe('choosing whose posts are in the feed', () => {
+  const toggleOf = (name: string) => screen.getByRole('switch', { name: `Show in feed: ${name}` });
+
+  it('switches a contact on and off from its card', async () => {
+    const api = installFakeApi({ accounts, posts, contacts });
+    const user = renderScreen();
+    await waitForNames(everyone);
+    expect(toggleOf('Northlight Studio')).toBeChecked();
+    expect(toggleOf('Maya Okafor')).not.toBeChecked();
+
+    await user.click(toggleOf('Maya Okafor'));
+    await waitFor(() => expect(toggleOf('Maya Okafor')).toBeEnabled());
+    expect(toggleOf('Maya Okafor')).toBeChecked();
+    const card = within(screen.getByRole('article', { name: 'Maya Okafor' }));
+    // The other tags stay.
+    for (const tag of ['Watchlist', 'VIP', 'superfan']) expect(card.getByText(tag)).toBeInTheDocument();
+    await user.click(toggleOf('Northlight Studio'));
+    await waitFor(() => expect(toggleOf('Northlight Studio')).not.toBeChecked());
+    expect(api.to(/feed-selection$/).map(({ body }) => body)).toEqual([
+      { includeIds: [maya.id], excludeIds: [] },
+      { includeIds: [], excludeIds: [studio.id] },
+    ]);
+    // The switch is on top of the card, which must not open.
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('explains what is missing if sync has nothing to read', async () => {
+    installFakeApi({ accounts, posts, contacts });
+    const user = renderScreen();
+    await waitForNames(everyone);
+    const card = within(screen.getByRole('article', { name: 'Leo' }));
+    expect(card.queryByText(/^Feed sync pulls/)).not.toBeInTheDocument();
+    await user.click(toggleOf('Leo'));
+    expect(
+      await card.findByText(/^Feed sync pulls public Instagram Business\/Creator, Threads and X posts/),
+    ).toBeInTheDocument();
+  });
+
+  it('shows the choice at once, and takes it back if it fails', async () => {
+    const api = installFakeApi({ accounts, posts, contacts });
+    let answer: (response: Response) => void = () => {};
+    api.intercept(/feed-selection$/, () => new Promise((resolve) => (answer = resolve)));
+    const user = renderScreen();
+    await waitForNames(everyone);
+    await user.click(toggleOf('Leo'));
+    expect(toggleOf('Leo')).toBeChecked();
+    expect(toggleOf('Leo')).toBeDisabled();
+    answer(apiError(404, 'NOT_FOUND', 'No contact found'));
+    expect(await screen.findByText("Couldn't change it. No contact found")).toBeInTheDocument();
+    expect(toggleOf('Leo')).not.toBeChecked();
+  });
+
+  it('has the switch in the contact drawer too', async () => {
+    installFakeApi({ accounts, posts, contacts });
+    const user = renderScreen(leo.id);
+    const drawer = await dialog('Leo');
+    await user.click(drawer.getByRole('switch', { name: 'Show in feed: Leo' }));
+    expect(await drawer.findByText('Watchlist')).toBeInTheDocument();
+  });
+
+  it('changes many at once, and saves only what is different', async () => {
+    const api = installFakeApi({ accounts, posts, contacts });
+    const user = renderScreen();
+    await waitForNames(everyone);
+    await user.click(screen.getByRole('button', { name: 'Manage feed contacts' }));
+    const picker = await dialog('Contacts in your feed');
+    const box = (name: string) => picker.getByRole('checkbox', { name: new RegExp(name) });
+    await picker.findByRole('checkbox', { name: /Leo/ });
+    expect(box('Northlight Studio')).toBeChecked();
+    const save = picker.getByRole('button', { name: 'Save' });
+    expect(save).toBeDisabled();
+
+    await user.click(box('Leo'));
+    await user.click(box('Leo'));
+    expect(save).toBeDisabled();
+    await user.click(picker.getByRole('button', { name: 'Select all shown' }));
+    await user.click(box('Northlight Studio'));
+    expect(picker.getByText('3 changed')).toBeInTheDocument();
+
+    // Searching hides contacts, but forgets nothing.
+    await user.type(picker.getByLabelText('Search contacts to show'), 'leo');
+    await waitFor(() => expect(picker.getAllByRole('checkbox')).toHaveLength(1));
+    await user.click(picker.getByRole('button', { name: 'Clear all shown' }));
+    expect(picker.getByText('2 changed')).toBeInTheDocument();
+    await user.click(save);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(api.to(/feed-selection$/).map(({ body }) => body)).toEqual([
+      { includeIds: [maya.id], excludeIds: [studio.id] },
+    ]);
+    expect(toggleOf('Maya Okafor')).toBeChecked();
+    expect(toggleOf('Northlight Studio')).not.toBeChecked();
+  });
+
+  it('keeps the picker open if saving fails, and can show only those chosen', async () => {
+    const api = installFakeApi({ accounts, posts, contacts });
+    api.intercept(/feed-selection$/, () => apiError(400, 'VALIDATION_FAILED', 'Too many tags'));
+    const user = renderScreen();
+    await user.click(await screen.findByRole('button', { name: 'Manage feed contacts' }));
+    const picker = await dialog('Contacts in your feed');
+    await user.click(picker.getByRole('button', { name: 'In feed now' }));
+    await waitFor(() => expect(picker.getAllByRole('checkbox')).toHaveLength(1));
+    await user.click(picker.getByRole('checkbox', { name: /Northlight/ }));
+    await user.click(picker.getByRole('button', { name: 'Save' }));
+    expect(await picker.findByText("Couldn't save it. Too many tags")).toBeInTheDocument();
+    expect(picker.getByText('1 changed')).toBeInTheDocument();
+  });
+});
+
+describe('LinkedIn', () => {
+  const linked = makeContact('Ana', { handles: [{ platform: 'linkedin', handle: 'josé-garcía' }] });
+
+  it('links to the profile, without opening the contact', async () => {
+    installFakeApi({ accounts, posts, contacts: [linked] });
+    renderScreen();
+    const link = await screen.findByRole('link', { name: 'josé-garcía' });
+    expect(link).toHaveAttribute('href', 'https://www.linkedin.com/in/jos%C3%A9-garc%C3%ADa/');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  });
+
+  it('can be entered as a handle or as the link to a profile', async () => {
+    const api = installFakeApi({ accounts, posts, contacts });
+    const user = renderScreen();
+    await user.click(await screen.findByRole('button', { name: 'New contact' }));
+    const form = await dialog('New contact');
+    await user.type(form.getByLabelText('Display name'), 'Bo');
+    await user.selectOptions(form.getByLabelText('Platform 1'), 'LinkedIn');
+    await user.click(form.getByLabelText('Handle 1'));
+    await user.paste('https://www.linkedin.com/in/Bo-Li-1a/');
+    expect(form.getByLabelText('Handle 1')).toHaveValue('bo-li-1a');
+    await user.click(form.getByRole('button', { name: 'Save contact' }));
+    await waitFor(() => expect(names()).toContain('Bo'));
+    expect(api.to(/contacts$/).find(({ method }) => method === 'POST')?.body).toMatchObject({
+      handles: [{ platform: 'linkedin', handle: 'bo-li-1a' }],
+    });
+  });
+});
+
+describe('importing contacts', () => {
+  const HEADER = 'First Name,Last Name,URL,Email Address,Company,Position,Connected On';
+  const csvFile = (text: string) => new File([text], 'Connections.csv', { type: 'text/csv' });
+  async function openImport() {
+    const user = renderScreen();
+    await user.click(await screen.findByRole('button', { name: 'Import contacts' }));
+    return { user, drawer: await dialog('Import contacts') };
+  }
+
+  it('imports a LinkedIn file, says what became of it, and shows the contacts', async () => {
+    const api = installFakeApi({ accounts, posts, contacts });
+    const { user, drawer } = await openImport();
+    const submit = drawer.getByRole('button', { name: 'Import connections' });
+    expect(submit).toBeDisabled();
+    expect(drawer.getByText(/Get a copy of your data/)).toBeInTheDocument();
+    const csv = `${HEADER}\nAna,Silva,https://www.linkedin.com/in/ana,,Acme,VP,x\nNo,Link,,,,,x`;
+    await user.upload(drawer.getByLabelText('Connections.csv'), csvFile(csv));
+    await user.click(submit);
+    expect(
+      await drawer.findByText(
+        '1 contact imported, 0 skipped because you already have them, 1 without a usable profile link.',
+      ),
+    ).toBeInTheDocument();
+    expect(api.to(/linkedin-csv$/)[0]?.body).toEqual({ csv });
+    // The same file again would only do the same.
+    expect(submit).toBeDisabled();
+    expect(names()).toContain('Ana Silva');
+  });
+
+  it('explains a file that is something else or too large', async () => {
+    const api = installFakeApi({ accounts, posts, contacts });
+    const { user, drawer } = await openImport();
+    await user.upload(drawer.getByLabelText('Connections.csv'), csvFile('a,b'));
+    await user.click(drawer.getByRole('button', { name: 'Import connections' }));
+    expect(await drawer.findByText(/not a LinkedIn Connections.csv/)).toBeInTheDocument();
+    await user.upload(drawer.getByLabelText('Connections.csv'), csvFile('x'.repeat(2_097_153)));
+    expect(drawer.getByText('This file is larger than 2 MB.')).toBeInTheDocument();
+    expect(drawer.getByRole('button', { name: 'Import connections' })).toBeDisabled();
+    expect(api.to(/linkedin-csv$/)).toHaveLength(1);
+  });
+
+  it('imports from X outside the feed unless told otherwise, and warns about the limit', async () => {
+    const api = installFakeApi({ accounts, posts, contacts });
+    const { user, drawer } = await openImport();
+    await user.click(drawer.getByRole('button', { name: 'X Following' }));
+    expect(drawer.getByText(/X charges for every account it returns/)).toBeInTheDocument();
+    expect(drawer.getByRole('checkbox', { name: /^Add directly to feed/ })).not.toBeChecked();
+    const submit = drawer.getByRole('button', { name: 'Import from X' });
+    await user.click(submit);
+    expect(
+      await drawer.findByText('50 contacts imported, 1 skipped because you already have them.'),
+    ).toBeInTheDocument();
+
+    api.intercept(/x-following$/, () =>
+      Response.json({ imported: 1, skipped: 0, budgetLimited: true }),
+    );
+    const limit = drawer.getByLabelText(/^How many/);
+    await user.clear(limit);
+    await user.type(limit, '101');
+    expect(submit).toBeDisabled();
+    await user.clear(limit);
+    await user.type(limit, '20');
+    await user.click(drawer.getByRole('checkbox', { name: /^Add directly to feed/ }));
+    await user.click(submit);
+    expect(await drawer.findByText(/Your read limit for X left no room for more/)).toBeInTheDocument();
+    const connectedAccountId = xAccount.id;
+    expect(api.to(/x-following$/).map(({ body }) => body)).toEqual([
+      { connectedAccountId, limit: 50, addToFeed: false },
+      { connectedAccountId, limit: 20, addToFeed: true },
+    ]);
+  });
+
+  it('needs an X account that is connected', async () => {
+    installFakeApi({ accounts: [instagram, { ...xAccount, status: 'expired' }], posts, contacts });
+    const { user, drawer } = await openImport();
+    await user.click(drawer.getByRole('button', { name: 'X Following' }));
+    expect(await drawer.findByText(/^Connect an X account in the feed first/)).toBeInTheDocument();
+    expect(drawer.queryByRole('button', { name: 'Import from X' })).not.toBeInTheDocument();
+  });
+});

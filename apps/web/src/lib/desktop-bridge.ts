@@ -38,8 +38,10 @@ export function isSocialUrl(url: string): boolean {
 /**
  * Opens a social network in the desktop app's companion window. Everything else, and
  * everything in a browser, opens in a new tab. The desktop app sends those to the browser.
+ * Opens nothing but web pages: a `javascript:` link would run as part of this one.
  */
 export async function openExternalOrSocialWebview(url: string, title?: string): Promise<void> {
+  if (!URL.canParse(url) || !/^https?:$/.test(new URL(url).protocol)) return;
   if (isTauriDesktop() && isSocialUrl(url)) {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
@@ -71,9 +73,34 @@ export async function sendDesktopNotification(options: {
   }
 }
 
+/** Storage can be full or turned off. `storage` is a function, because naming it can fail. */
+export function readStored(storage: () => Storage, key: string): string | null {
+  try {
+    return storage().getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+/** `null` removes it. Returns whether that worked. */
+export function store(storage: () => Storage, key: string, value: string | null): boolean {
+  try {
+    if (value === null) storage().removeItem(key);
+    else storage().setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const MUTED_KEY = 'desktop-notifications-muted';
 /** What the notifier has already seen. Kept for as long as the window is open. */
 export const SEEN_KEY = 'desktop-notifications-seen';
+
+/** What the user chose, if it could not be stored. It then lasts until the page is closed. */
+let unsavedMute: boolean | null = null;
+const isMuted = (): boolean =>
+  unsavedMute ?? readStored(() => localStorage, MUTED_KEY) !== null;
 
 const listeners = new Set<() => void>();
 function subscribe(listener: () => void): () => void {
@@ -82,13 +109,10 @@ function subscribe(listener: () => void): () => void {
 }
 
 export function setNotificationsEnabled(isEnabled: boolean): void {
-  if (isEnabled) {
-    localStorage.removeItem(MUTED_KEY);
-  } else {
-    localStorage.setItem(MUTED_KEY, 'true');
-    // What happens while they are off is no news when they are turned on again.
-    sessionStorage.removeItem(SEEN_KEY);
-  }
+  const isStored = store(() => localStorage, MUTED_KEY, isEnabled ? null : 'true');
+  unsavedMute = isStored ? null : !isEnabled;
+  // What happens while they are off is no news when they are turned on again.
+  if (!isEnabled) store(() => sessionStorage, SEEN_KEY, null);
   for (const listener of listeners) listener();
 }
 
@@ -100,6 +124,6 @@ export const useIsDesktop = (): boolean =>
 export const useNotificationsEnabled = (): boolean =>
   useSyncExternalStore(
     subscribe,
-    () => isTauriDesktop() && localStorage.getItem(MUTED_KEY) === null,
+    () => isTauriDesktop() && !isMuted(),
     () => false,
   );

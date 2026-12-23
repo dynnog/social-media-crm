@@ -9,9 +9,13 @@ import {
   type TokenVault,
 } from '@social-crm/core';
 import { z } from 'zod';
-import { DEFAULT_BRIEFING_SCHEDULE, DEFAULT_X_READ_LIMITS } from './index.js';
+import {
+  DEFAULT_BRIEFING_SCHEDULE,
+  DEFAULT_WATCHLIST_WINDOW_DAYS,
+  DEFAULT_X_READ_LIMITS,
+} from './index.js';
 import type { BriefingSchedule } from './services/briefing.service.js';
-import type { ReadLimits } from './services/sync.service.js';
+import type { ReadLimits } from './services/x-budget.js';
 
 const repoRoot = fileURLToPath(new URL('../../..', import.meta.url));
 
@@ -75,6 +79,10 @@ const envSchema = databaseEnvSchema.extend({
   X_REDIRECT_URI: optional.pipe(webUrl.optional()),
   X_MAX_READS_PER_SYNC: countSchema(DEFAULT_X_READ_LIMITS.perSync),
   X_MAX_READS_PER_DAY: countSchema(DEFAULT_X_READ_LIMITS.perDay),
+  WATCHLIST_WINDOW_DAYS: optional
+    .transform((value) => Number(value ?? DEFAULT_WATCHLIST_WINDOW_DAYS))
+    .pipe(z.int('must be a whole number'))
+    .transform((days) => Math.min(Math.max(days, 1), 30)),
   AI_PROVIDER: optional.pipe(z.enum(AI_PROVIDER_NAMES).default('mock')),
   ANTHROPIC_API_KEY: optional,
   ANTHROPIC_MODEL: optional.pipe(z.string().default('claude-haiku-5-5')),
@@ -130,6 +138,7 @@ export interface Config {
   database: DatabaseTarget;
   platforms: PlatformConfig;
   xReadLimits: ReadLimits;
+  watchlistWindowDays: number;
   ai: AiConfig;
   briefingSchedule: BriefingSchedule;
 }
@@ -226,6 +235,7 @@ export function readConfig(env: RawEnv): Config {
     database: readDatabaseConfig(env),
     platforms: readPlatforms(parsed),
     xReadLimits: { perSync: parsed.X_MAX_READS_PER_SYNC, perDay: parsed.X_MAX_READS_PER_DAY },
+    watchlistWindowDays: parsed.WATCHLIST_WINDOW_DAYS,
     ai: readAi(parsed),
     briefingSchedule: {
       enabled: parsed.BRIEFING_SCHEDULE_ENABLED,

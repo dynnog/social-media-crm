@@ -1,17 +1,19 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { ContactFilters } from '../../lib/api-client';
 import { SUGGESTED_TAGS, tagLabel } from '../../lib/labels';
 import { useAccounts, useContacts } from '../../lib/queries';
+import { useSettled } from '../../lib/use-settled';
 import { useCommentDrawer } from '../comment-drawer';
 import { Button, ErrorState, FIELD, Pill, Skeleton } from '../ui';
 import { ContactCard } from './contact-card';
 import { ContactDrawer, NewContactDrawer } from './contact-drawer';
+import { FeedPickerModal } from './feed-picker-modal';
+import { ImportContactsModal } from './import-contacts-modal';
 import { PipelineBoard } from './pipeline-board';
 
 const OUT_OF_TOUCH_DAYS = 14;
-const SEARCH_DELAY_MS = 250;
 const NO_FILTERS: ContactFilters = {
   search: '',
   tag: null,
@@ -19,16 +21,6 @@ const NO_FILTERS: ContactFilters = {
   followUpDue: null,
   pipelineTrack: null,
 };
-
-/** The value once it has stopped changing, so that typing does not send a request per key. */
-function useSettled(value: string): string {
-  const [settled, setSettled] = useState(value);
-  useEffect(() => {
-    const timer = setTimeout(() => setSettled(value), SEARCH_DELAY_MS);
-    return () => clearTimeout(timer);
-  }, [value]);
-  return settled;
-}
 
 function ContactFilterBar({
   filters,
@@ -163,7 +155,8 @@ const VIEWS = ['List', 'Pipeline'] as const;
 export function ContactsScreen({ contactId = null }: { contactId?: string | null }) {
   const [view, setView] = useState<(typeof VIEWS)[number]>('List');
   const [openContactId, setOpenContactId] = useState(contactId);
-  const [isCreating, setIsCreating] = useState(false);
+  const [openModal, setOpenModal] = useState<'new' | 'feed' | 'import' | null>(null);
+  const closeModal = () => setOpenModal(null);
   const accounts = useAccounts();
   const { openComments, commentDrawer } = useCommentDrawer(accounts.data);
 
@@ -178,9 +171,13 @@ export function ContactsScreen({ contactId = null }: { contactId?: string | null
             </Pill>
           ))}
         </div>
-        <Button variant="primary" className="ml-auto" onClick={() => setIsCreating(true)}>
-          New contact
-        </Button>
+        <div className="ml-auto flex flex-wrap gap-2">
+          <Button onClick={() => setOpenModal('feed')}>Manage feed contacts</Button>
+          <Button onClick={() => setOpenModal('import')}>Import contacts</Button>
+          <Button variant="primary" onClick={() => setOpenModal('new')}>
+            New contact
+          </Button>
+        </div>
       </header>
 
       <main>
@@ -203,7 +200,9 @@ export function ContactsScreen({ contactId = null }: { contactId?: string | null
           }}
         />
       )}
-      {isCreating && <NewContactDrawer onClose={() => setIsCreating(false)} />}
+      {openModal === 'new' && <NewContactDrawer onClose={closeModal} />}
+      {openModal === 'feed' && <FeedPickerModal onClose={closeModal} />}
+      {openModal === 'import' && <ImportContactsModal onClose={closeModal} />}
       {commentDrawer}
     </div>
   );

@@ -1,12 +1,31 @@
+import type { FollowedAccount, FollowingList, FollowingQuery } from '../adapter.js';
 import type { ConnectedAccount, Platform } from '../types.js';
 import { MockAdapter, type PostFixture } from './mock-base.js';
 
 const MAYA = { handle: 'mayamakes', name: 'Maya Okafor' };
 const DEV = { handle: 'devdispatch', name: 'Dev Dispatch' };
 
+/** Whom every mock account follows. The first two also write in its feed. */
+const FOLLOWING: readonly FollowedAccount[] = [
+  { handle: MAYA.handle, displayName: MAYA.name, bio: 'Maker of small, colourful things.' },
+  { handle: DEV.handle, displayName: DEV.name, bio: 'A weekly letter about developer tools.' },
+  { handle: 'harborcoffee', displayName: 'Harbor Coffee', bio: 'Roasters by the water.' },
+  { handle: 'pixelandpine', displayName: 'Pixel & Pine', bio: 'Design studio.' },
+  { handle: 'trailnotes', displayName: 'Trail Notes', bio: '' },
+];
+
 /** Deterministic stand-in for the X API v2. Makes no network calls. */
 export class MockXAdapter extends MockAdapter {
   readonly platforms = ['x'] as const satisfies readonly Platform[];
+
+  /** Counts against the budget like the real one, so that its limits can be tried out. */
+  async fetchFollowing(_account: ConnectedAccount, query: FollowingQuery): Promise<FollowingList> {
+    const granted = query.budget ? await query.budget.reserve(query.limit, 1) : query.limit;
+    if (granted === null) return { accounts: [], budgetLimited: true };
+    const accounts = FOLLOWING.slice(0, granted);
+    await query.budget?.release(granted - accounts.length);
+    return { accounts, budgetLimited: granted < query.limit };
+  }
 
   protected postUrl(_platform: Platform, authorHandle: string, postId: string): string {
     return `https://x.com/${authorHandle}/status/${postId}`;

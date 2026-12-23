@@ -9,6 +9,7 @@ import {
   PLATFORM_LABELS,
   type ConnectedAccount,
   type FeedSourceType,
+  type IsoTimestamp,
   type MetricSnapshot,
   type Page,
   type Platform,
@@ -38,6 +39,28 @@ export interface PostQuery extends PageQuery {
   watchedHandle?: string | undefined;
   /** `platformPostId` of the newest post already stored. Adapters may use it to read less. */
   sinceId?: string | undefined;
+  /** Leaves out posts from before this time. */
+  since?: IsoTimestamp | undefined;
+}
+
+/** An account that the user follows. */
+export interface FollowedAccount {
+  handle: string;
+  displayName: string;
+  /** What they say about themselves. Empty if nothing. */
+  bio: string;
+}
+
+export interface FollowingQuery {
+  limit: number;
+  /** Required by adapters whose platform bills for reads. */
+  budget?: ReadBudget | undefined;
+}
+
+export interface FollowingList {
+  accounts: FollowedAccount[];
+  /** True if the budget left room for fewer than `limit`. */
+  budgetLimited: boolean;
 }
 
 export interface PostPage extends Page<UnifiedPost> {
@@ -79,6 +102,9 @@ export interface PlatformAdapter {
    * published. Any other `DomainError` promises that it was not.
    */
   postReply(account: ConnectedAccount, request: PostReplyRequest): Promise<UnifiedComment>;
+
+  /** Whom the account follows, on platforms that tell. In the order of the platform. */
+  fetchFollowing?(account: ConnectedAccount, query: FollowingQuery): Promise<FollowingList>;
 }
 
 /** A platform refused or could not serve a request. */

@@ -163,6 +163,16 @@ describe('get_master_feed', () => {
     expect(seen[0]).toMatchObject({ body: expected[0]?.body, metrics: expected[0]?.metrics });
   });
 
+  it('can leave out older posts', async () => {
+    // The demo's posts are from January 2026.
+    expect((await call<Page<Post>>('get_master_feed', { sinceDays: 1 })).items).toEqual([]);
+    const { isError } = await client.callTool({
+      name: 'get_master_feed',
+      arguments: { sinceDays: 0 },
+    });
+    expect(isError).toBe(true);
+  });
+
   it('combines its filters', async () => {
     const all = (await services.feed.listFeed({ ...USER, limit: 100 })).items;
     const [first] = all.filter((post) => post.platform === 'instagram' && post.unansweredCount > 0);

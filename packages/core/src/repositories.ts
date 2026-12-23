@@ -38,6 +38,8 @@ export interface FeedFilter {
   feedSourceTypes?: readonly FeedSourceType[] | undefined;
   /** Only posts by one of this contact's handles. */
   contactId?: string | undefined;
+  /** Only posts published at or after this time. */
+  publishedSince?: IsoTimestamp | undefined;
 }
 
 export interface FeedQuery extends FeedFilter, PositionQuery {
@@ -182,6 +184,21 @@ export interface ContactRepository {
     contactId: string,
     decide: (current: CrmContact) => ContactChanges,
   ): Promise<CrmContact | null>;
+  /**
+   * Adds the contacts whose handles are all free, in one step, and returns how many. Leaves
+   * out the others. No handle may be in the list twice.
+   */
+  createMissing(contacts: readonly NewContact[]): Promise<number>;
+  /**
+   * Gives each contact the tags that `decide` returns, all or nothing. If it throws, or a
+   * contact does not exist, nothing changes. Returns the id of one that does not exist, or
+   * `null`.
+   */
+  retag(
+    userId: string,
+    contactIds: readonly string[],
+    decide: (contact: Pick<CrmContact, 'id' | 'displayName' | 'tags'>) => string[],
+  ): Promise<string | null>;
   /** Also deletes the handles, but no posts or comments. False if there is no such contact. */
   delete(userId: string, contactId: string): Promise<boolean>;
   /**

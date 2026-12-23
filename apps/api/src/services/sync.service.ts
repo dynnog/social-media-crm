@@ -11,6 +11,7 @@ import {
   type AdapterRegistry,
   type ConnectedAccount,
   type FeedSourceType,
+  type IsoTimestamp,
   type PostPage,
   type ReadBudget,
   type Repositories,
@@ -19,6 +20,7 @@ import {
   type SyncStatus,
 } from '@social-crm/core';
 import { parseInput } from './parse-input.js';
+import { createXBudget, type ReadLimits } from './x-budget.js';
 
 const POSTS_PER_PAGE = 20;
 /** Bounds how far back one sync reaches when there are many new posts. */
@@ -26,11 +28,7 @@ const MAX_PAGES = 3;
 const MAX_THREADS_PER_PAGE = 10;
 const COMMENTS_PER_PAGE = 50;
 const MAX_COMMENT_PAGES = 4;
-
-export interface ReadLimits {
-  perSync: number;
-  perDay: number;
-}
+const DAY_MS = 86_400_000;
 
 export interface SyncService {
   /**
@@ -46,6 +44,8 @@ export function createSyncService(deps: {
   adapters: AdapterRegistry;
   /** X bills per item read, so reading stops at these limits. */
   xReadLimits: ReadLimits;
+  /** Older posts by watched accounts are not read. */
+  watchlistWindowDays: number;
   now: () => Date;
   /** Receives unexpected errors, whose details are not shown to the user. */
   reportError: (error: unknown) => void;
@@ -53,29 +53,6 @@ export function createSyncService(deps: {
   const { adapters, now } = deps;
   const { accounts, posts, comments, contacts, syncStates, usage } = deps.repositories;
   const running = new Set<string>();
-
-  /** Shared by all X accounts in one sync. Every reservation also counts towards the day. */
-  function createXBudget(userId: string): ReadBudget {
-    const today = () => ({
-      userId,
-      platform: 'x' as const,
-      day: now().toISOString().slice(0, 10),
-    });
-    let used = 0;
-    return {
-      async reserve(wanted, minimum) {
-        const allowed = Math.min(wanted, deps.xReadLimits.perSync - used);
-        if (allowed < minimum) return null;
-        const granted = await usage.reserve(today(), allowed, minimum, deps.xReadLimits.perDay);
-        used += granted ?? 0;
-        return granted;
-      },
-      async release(unused) {
-        used -= unused;
-        await usage.release(today(), unused);
-      },
-    };
-  }
 
   async function syncAccount(
     account: ConnectedAccount,
@@ -124,7 +101,11 @@ export function createSyncService(deps: {
       }
     };
 
-    const readPosts = async (source: FeedSourceType, watchedHandle?: string) => {
+    const readPosts = async (
+      source: FeedSourceType,
+      watched: { handle?: string; since?: IsoTimestamp } = {},
+    ) => {
+      const { handle: watchedHandle, since } = watched;
       const key = watchedHandle ? `${source}:${watchedHandle}` : source;
       // Own posts are always read again, to update their counts and find new comments.
       const sinceId = source === 'owned' ? undefined : newestPostIds[key];
@@ -136,6 +117,7 @@ export function createSyncService(deps: {
           sourceType: source,
           watchedHandle,
           sinceId,
+          since,
           cursor,
           limit: POSTS_PER_PAGE,
           budget,
@@ -158,8 +140,9 @@ export function createSyncService(deps: {
       await readPosts('owned');
       await readPosts('mention');
       if (readsWatchlist) {
+        const since = new Date(now().getTime() - deps.watchlistWindowDays * DAY_MS).toISOString();
         for (const handle of await contacts.listWatchedHandles(account.userId, account.platform)) {
-          await readPosts('watchlist', handle);
+          await readPosts('watchlist', { handle, since });
         }
       }
     } catch (error) {
@@ -189,7 +172,7 @@ export function createSyncService(deps: {
       if (running.has(userId)) throw new ConflictError('A sync is already running');
       running.add(userId);
       try {
-        const xBudget = createXBudget(userId);
+        const xBudget = createXBudget({ usage, limits: deps.xReadLimits, now, userId });
         const results: AccountSyncResult[] = [];
         for (const account of selected) {
           if (account.status !== 'active') {

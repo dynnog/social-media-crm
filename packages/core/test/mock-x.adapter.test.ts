@@ -134,3 +134,37 @@ describe('adapter registry and errors', () => {
     });
   });
 });
+
+it('leaves out watched posts from before the time asked for', async () => {
+  const adapter = new MockXAdapter();
+  const read = async (since?: string) =>
+    (await adapter.fetchPosts(main, { sourceType: 'watchlist', limit: 10, since })).items.length;
+  expect(await read()).toBe(1);
+  // The mock's post is from 10:30.
+  expect(await read('2026-01-15T10:30:00.000Z')).toBe(1);
+  expect(await read('2026-01-15T10:30:00.001Z')).toBe(0);
+});
+
+it('has people to follow, and counts them against the budget', async () => {
+  const adapter = new MockXAdapter();
+  const all = await adapter.fetchFollowing(main, { limit: 50 });
+  expect(all).toMatchObject({ budgetLimited: false });
+  expect(all.accounts[0]).toMatchObject({ handle: 'mayamakes', displayName: 'Maya Okafor' });
+  expect(await adapter.fetchFollowing(main, { limit: 50 })).toEqual(all);
+
+  let left = 2;
+  const budget = {
+    reserve: async (wanted: number) => {
+      const granted = Math.min(wanted, left);
+      left -= granted;
+      return granted || null;
+    },
+    release: async (unused: number) => void (left += unused),
+  };
+  const some = await adapter.fetchFollowing(main, { limit: 50, budget });
+  expect(some).toEqual({ accounts: all.accounts.slice(0, 2), budgetLimited: true });
+  expect(await adapter.fetchFollowing(main, { limit: 50, budget })).toEqual({
+    accounts: [],
+    budgetLimited: true,
+  });
+});

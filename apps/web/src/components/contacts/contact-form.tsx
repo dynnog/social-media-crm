@@ -1,6 +1,7 @@
 import {
   crmContactHandleSchema,
   firstStageOf,
+  linkedInHandleOf,
   PIPELINE_STAGE_LABELS,
   PIPELINE_TRACK_LABELS,
   PIPELINE_TRACKS,
@@ -12,7 +13,7 @@ import {
 } from '@social-crm/core';
 import { useRef, useState } from 'react';
 import type { ContactValues } from '../../lib/api-client';
-import { AVAILABLE_PLATFORMS, PLATFORM_LABELS, SUGGESTED_TAGS, tagLabel } from '../../lib/labels';
+import { CONTACT_PLATFORMS, PLATFORM_LABELS, SUGGESTED_TAGS, tagLabel } from '../../lib/labels';
 import { Button, FIELD, Pill } from '../ui';
 import { WatchlistNote } from './badges';
 
@@ -115,7 +116,7 @@ function HandleEditor({
           const position = index + 1;
           const hasError = showsErrors && !isBlank(row) && !isValid(row);
           // A platform without an adapter can still have been saved through the API.
-          const platforms: Platform[] = [...new Set([...AVAILABLE_PLATFORMS, row.platform])];
+          const platforms: Platform[] = [...new Set([...CONTACT_PLATFORMS, row.platform])];
           return (
             <li key={row.key}>
               <div className="flex gap-2">
@@ -143,7 +144,12 @@ function HandleEditor({
                   autoComplete="off"
                   spellCheck={false}
                   value={row.handle}
-                  onChange={(event) => edit(row.key, { handle: event.target.value })}
+                  onChange={(event) => {
+                    const { value } = event.target;
+                    // People have the link to a profile at hand, not the handle in it.
+                    const linked = row.platform === 'linkedin' ? linkedInHandleOf(value) : null;
+                    edit(row.key, { handle: linked ?? value });
+                  }}
                   className={`${FIELD} min-w-0`}
                 />
                 <Button

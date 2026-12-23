@@ -182,6 +182,21 @@ export class LiveMetaAdapter implements PlatformAdapter {
   }
 
   async fetchPosts(account: ConnectedAccount, query: PostQuery): Promise<PostPage> {
+    const page = await this.fetchPage(account, query);
+    const { since } = query;
+    if (!since) return page;
+    // Reading is free here, and Business Discovery cannot be asked for a time.
+    const items = page.items.filter((post) => post.publishedAt >= since);
+    const kept = new Set<string | null>(items.map((post) => post.id));
+    return {
+      items,
+      metrics: page.metrics.filter((metric) => kept.has(metric.postId)),
+      // Newest first, so everything after an older post is older too.
+      nextCursor: items.length < page.items.length ? null : page.nextCursor,
+    };
+  }
+
+  private async fetchPage(account: ConnectedAccount, query: PostQuery): Promise<PostPage> {
     switch (account.platform) {
       case 'instagram':
         return this.fetchInstagramPosts(account, query);

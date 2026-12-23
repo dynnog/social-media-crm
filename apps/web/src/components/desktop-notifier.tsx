@@ -1,8 +1,14 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { z } from 'zod';
-import { SEEN_KEY, sendDesktopNotification, useNotificationsEnabled } from '../lib/desktop-bridge';
+import {
+  readStored,
+  SEEN_KEY,
+  sendDesktopNotification,
+  store,
+  useNotificationsEnabled,
+} from '../lib/desktop-bridge';
 import { useDueFollowUps, useLatestBriefing, useNeedsReplyCount } from '../lib/queries';
 
 const seenSchema = z.object({
@@ -14,22 +20,31 @@ type Seen = z.infer<typeof seenSchema>;
 
 function readSeen(): Seen {
   try {
-    return seenSchema.parse(JSON.parse(sessionStorage.getItem(SEEN_KEY) ?? '{}'));
+    return seenSchema.parse(JSON.parse(readStored(() => sessionStorage, SEEN_KEY) ?? '{}'));
   } catch {
     return {};
   }
 }
 
-/** Returns what was there before. `undefined` the first time, when nothing is news yet. */
-function replaceSeen<Key extends keyof Seen>(key: Key, value: Seen[Key]): Seen[Key] {
-  const seen = readSeen();
-  sessionStorage.setItem(SEEN_KEY, JSON.stringify({ ...seen, [key]: value }));
-  return seen[key];
+/**
+ * Remembers what has been seen, also after the page is loaded again if there is storage.
+ * The function returns what was there before: `undefined` the first time, when nothing is
+ * news yet.
+ */
+function useSeen() {
+  const seen = useRef<Seen | null>(null);
+  return useCallback(<Key extends keyof Seen>(key: Key, value: Seen[Key]): Seen[Key] => {
+    const before = seen.current ?? readSeen();
+    seen.current = { ...before, [key]: value };
+    store(() => sessionStorage, SEEN_KEY, JSON.stringify(seen.current));
+    return before[key];
+  }, []);
 }
 
 const notify = (title: string, body: string) => void sendDesktopNotification({ title, body });
 
 function Watcher() {
+  const replaceSeen = useSeen();
   const { data: needsReplyCount } = useNeedsReplyCount();
   const { data: dueFollowUps } = useDueFollowUps();
   const { data: briefing } = useLatestBriefing();
@@ -42,7 +57,7 @@ function Watcher() {
       'New comments',
       needsReplyCount === 1 ? '1 post needs a reply.' : `${needsReplyCount} posts need a reply.`,
     );
-  }, [needsReplyCount]);
+  }, [needsReplyCount, replaceSeen]);
 
   useEffect(() => {
     if (!dueFollowUps) return;
@@ -57,7 +72,7 @@ function Watcher() {
       added.length === 1 ? 'Follow-up due' : `${added.length} follow-ups due`,
       added.map((contact) => contact.displayName).join(', '),
     );
-  }, [dueFollowUps]);
+  }, [dueFollowUps, replaceSeen]);
 
   useEffect(() => {
     if (briefing === undefined) return;
@@ -65,7 +80,7 @@ function Watcher() {
     const before = replaceSeen('briefingId', id);
     if (before === undefined || id === null || id === before) return;
     notify('New briefing', 'Your new briefing is ready to read.');
-  }, [briefing]);
+  }, [briefing, replaceSeen]);
 
   return null;
 }

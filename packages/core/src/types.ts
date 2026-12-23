@@ -5,8 +5,19 @@
 
 import type { PipelinePosition } from './pipeline.js';
 
-/** `youtube` and `twitch` are reserved: valid data, but no adapter exists yet. */
-export const PLATFORMS = ['instagram', 'facebook', 'threads', 'x', 'youtube', 'twitch'] as const;
+/**
+ * `youtube` and `twitch` are reserved: valid data, but no adapter exists yet. Neither does
+ * one for `linkedin`, which so far is only for the handles of contacts.
+ */
+export const PLATFORMS = [
+  'instagram',
+  'facebook',
+  'threads',
+  'x',
+  'youtube',
+  'twitch',
+  'linkedin',
+] as const;
 export type Platform = (typeof PLATFORMS)[number];
 
 export const PLATFORM_LABELS: Record<Platform, string> = {
@@ -16,6 +27,7 @@ export const PLATFORM_LABELS: Record<Platform, string> = {
   x: 'X',
   youtube: 'YouTube',
   twitch: 'Twitch',
+  linkedin: 'LinkedIn',
 };
 
 export const META_PLATFORMS = [
@@ -191,6 +203,32 @@ export interface FeedPost extends UnifiedPost {
   unansweredCount: number;
   /** When the user last marked the post's comments as handled. */
   lastTriagedAt: IsoTimestamp | null;
+}
+
+/** What changed when choosing whose posts are in the feed. */
+export interface FeedSelectionResult {
+  added: number;
+  removed: number;
+  /** How many contacts are chosen now. */
+  inFeed: number;
+}
+
+/** What became of each row of a `Connections.csv`. */
+export interface LinkedInImportResult {
+  imported: number;
+  /** Already a contact, or repeated in the file. */
+  skipped: number;
+  /** Without a usable link to a LinkedIn profile. */
+  invalid: number;
+  totalRows: number;
+}
+
+export interface XFollowingImportResult {
+  imported: number;
+  /** Already a contact. */
+  skipped: number;
+  /** True if the read limit left room for fewer accounts than asked for. */
+  budgetLimited: boolean;
 }
 
 export interface ContactDetail extends CrmContact {

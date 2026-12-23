@@ -10,9 +10,12 @@ import {
   crmContactSchema,
   feedPageSchema,
   feedPostSchema,
+  feedSelectionResultSchema,
+  linkedInImportResultSchema,
   repurposeResultSchema,
   syncReportSchema,
   unifiedCommentSchema,
+  xFollowingImportResultSchema,
   type AccountOverview,
   type AiBriefing,
   type Capabilities,
@@ -23,7 +26,10 @@ import {
   type CrmContactHandle,
   type FeedPage,
   type FeedPost,
+  type FeedSelectionResult,
   type FeedSourceType,
+  type ImportXFollowingInput,
+  type LinkedInImportResult,
   type OAuthProviderName,
   type Page,
   type PipelineStage,
@@ -31,8 +37,10 @@ import {
   type Platform,
   type RepurposeInput,
   type RepurposeResult,
+  type SetFeedSelectionInput,
   type SyncReport,
   type UnifiedComment,
+  type XFollowingImportResult,
 } from '@social-crm/core';
 import { z } from 'zod';
 
@@ -44,6 +52,8 @@ const REPLY_TIMEOUT_MS = 90_000;
 const SYNC_TIMEOUT_MS = 300_000;
 /** The API itself gives up on the AI provider after two minutes. */
 const AI_TIMEOUT_MS = 150_000;
+/** Thousands of contacts are saved at once. */
+const IMPORT_TIMEOUT_MS = 60_000;
 const BRIEFINGS_PAGE_SIZE = 10;
 const COMMENTS_PAGE_SIZE = 100;
 
@@ -115,6 +125,8 @@ export interface FeedFilters {
   contactId: string | null;
   /** Only posts with comments that are waiting for an answer. */
   needsReply: true | null;
+  /** Only posts from this many days up to now. */
+  sinceDays: number | null;
 }
 
 export interface ContactFilters {
@@ -173,6 +185,34 @@ export function fetchContacts(
   const params = query({ q: search || null, ...filters, cursor, limit });
   return request(`/api/contacts?${params}`, contactPageSchema, { signal });
 }
+
+export type FeedSelection = Required<Omit<SetFeedSelectionInput, 'userId'>>;
+
+/** Chooses whose posts the next syncs read. */
+export const setFeedSelection = (selection: FeedSelection): Promise<FeedSelectionResult> =>
+  request(
+    '/api/contacts/feed-selection',
+    feedSelectionResultSchema,
+    jsonRequest('POST', selection),
+  );
+
+export const importLinkedInCsv = (csv: string): Promise<LinkedInImportResult> =>
+  request(
+    '/api/contacts/import/linkedin-csv',
+    linkedInImportResultSchema,
+    jsonRequest('POST', { csv }),
+    IMPORT_TIMEOUT_MS,
+  );
+
+export const importXFollowing = (
+  input: Omit<ImportXFollowingInput, 'userId'>,
+): Promise<XFollowingImportResult> =>
+  request(
+    '/api/contacts/import/x-following',
+    xFollowingImportResultSchema,
+    jsonRequest('POST', input),
+    IMPORT_TIMEOUT_MS,
+  );
 
 export const fetchContact = (contactId: string, signal?: AbortSignal): Promise<ContactDetail> =>
   request(`/api/contacts/${encodeURIComponent(contactId)}`, contactDetailSchema, { signal });

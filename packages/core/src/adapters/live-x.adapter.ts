@@ -8,6 +8,8 @@ import {
   ReadBudgetExceededError,
   ReplyOutcomeUnknownError,
   SpendLimitError,
+  type FollowingList,
+  type FollowingQuery,
   type PageQuery,
   type PlatformAdapter,
   type PostPage,
@@ -18,6 +20,7 @@ import { stableId } from '../ids.js';
 import { replyCapabilityFor } from '../reply-policy.js';
 import type {
   ConnectedAccount,
+  IsoTimestamp,
   MediaType,
   Page,
   Platform,
@@ -42,6 +45,8 @@ import {
 
 const API = 'https://api.x.com/2';
 const SEARCH_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+/** When X began to put the time into the ids of posts. */
+const POST_ID_EPOCH_MS = 1_288_834_974_657;
 
 const userSchema = z.object({ id: z.string(), username: z.string(), name: z.string() });
 const count = z.number().int().nonnegative().optional();
@@ -90,6 +95,10 @@ const listSchema = z.object({
   meta: z.object({ next_token: z.string().optional() }).default({}),
 });
 type XList = z.infer<typeof listSchema>;
+
+const followingSchema = z.object({
+  data: z.array(userSchema.extend({ description: z.string().optional() })).default([]),
+});
 
 const problemSchema = z.object({
   type: z.string().optional(),
@@ -153,7 +162,10 @@ export class LiveXAdapter implements PlatformAdapter {
     const list = await this.list(account, `/users/${author.id}/tweets`, query, {
       params: {
         ...params,
-        since_id: query.sinceId,
+        // X does not say which of the two wins. So an id from before `since` is left out,
+        // because it could bring back, and bill, all the posts in between.
+        since_id: query.since && isOlder(query.sinceId, query.since) ? undefined : query.sinceId,
+        start_time: query.since && toStartTime(query.since),
         expansions: 'attachments.media_keys',
         exclude: 'replies,retweets',
       },
@@ -206,6 +218,31 @@ export class LiveXAdapter implements PlatformAdapter {
         };
       });
     return { items, nextCursor: list.meta.next_token ?? null };
+  }
+
+  async fetchFollowing(account: ConnectedAccount, query: FollowingQuery): Promise<FollowingList> {
+    if (!query.budget) throw new AdapterError('x', 'Reading from X requires a read budget');
+    const granted = await query.budget.reserve(query.limit, 1);
+    if (granted === null) return { accounts: [], budgetLimited: true };
+    const response = await this.read(
+      account,
+      `/users/${account.platformAccountId}/following`,
+      { max_results: granted, 'user.fields': 'name,username,description' },
+      query,
+      granted,
+      true,
+      'Reconnect this X account first. Its login is from before this app could ask for whom you follow.',
+    );
+    const { data } = parseBody('x', followingSchema, response.body);
+    await query.budget.release(Math.max(granted - data.length, 0));
+    return {
+      accounts: data.map((user) => ({
+        handle: toHandle(user.username),
+        displayName: user.name.trim() || user.username,
+        bio: user.description?.trim() ?? '',
+      })),
+      budgetLimited: granted < query.limit,
+    };
   }
 
   async postReply(account: ConnectedAccount, request: PostReplyRequest): Promise<UnifiedComment> {
@@ -305,7 +342,7 @@ export class LiveXAdapter implements PlatformAdapter {
     return list;
   }
 
-  private async reserve(query: PageQuery, wanted: number, minimum: number): Promise<number> {
+  private async reserve(query: Pick<PageQuery, 'budget'>, wanted: number, minimum: number): Promise<number> {
     if (!query.budget) throw new AdapterError('x', 'Reading from X requires a read budget');
     const reserved = await query.budget.reserve(wanted, minimum);
     if (reserved === null) throw new ReadBudgetExceededError('x');
@@ -317,9 +354,11 @@ export class LiveXAdapter implements PlatformAdapter {
     account: ConnectedAccount,
     path: string,
     params: Params,
-    query: PageQuery,
+    query: Pick<PageQuery, 'budget'>,
     cost: number,
     alreadyReserved = false,
+    /** What to say if the login does not allow this. */
+    ifForbidden?: string,
   ): Promise<HttpResponse> {
     if (!alreadyReserved) await this.reserve(query, cost, cost);
     let response: HttpResponse;
@@ -340,6 +379,7 @@ export class LiveXAdapter implements PlatformAdapter {
     }
     if (response.status >= 300) {
       await query.budget?.release(cost);
+      if (response.status === 403 && ifForbidden) throw new AdapterError('x', ifForbidden);
       throw this.toError(account, response);
     }
     return response;
@@ -410,6 +450,15 @@ export class LiveXAdapter implements PlatformAdapter {
     const metrics = list.data.map((source) => toMetrics(account, source, capturedAt));
     return { items, nextCursor: list.meta.next_token ?? null, metrics };
   }
+}
+
+/** To the second, which is the form in X's documentation. */
+const toStartTime = (since: IsoTimestamp): string => since.replace(/\.\d{3}Z$/, 'Z');
+
+/** Whether a post is from before a time, going by its id. */
+function isOlder(postId: string | undefined, time: IsoTimestamp): boolean {
+  if (!postId || !/^\d+$/.test(postId)) return false;
+  return Number(BigInt(postId) >> 22n) + POST_ID_EPOCH_MS < Date.parse(time);
 }
 
 function toMediaType(types: string[]): MediaType {

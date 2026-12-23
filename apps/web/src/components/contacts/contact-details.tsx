@@ -1,6 +1,5 @@
 import {
   PIPELINE_TRACK_LABELS,
-  WATCHLIST_TAG,
   type ContactDetail,
   type FeedPost,
 } from '@social-crm/core';
@@ -10,7 +9,8 @@ import { describeInteraction, formatTime, PLATFORM_LABELS } from '../../lib/labe
 import { useCompleteFollowUp, useDeleteContact, useRecordInteraction } from '../../lib/queries';
 import { PlatformIcon } from '../platform-icon';
 import { Button } from '../ui';
-import { FollowUpBadge, HandleBadge, TagBadge, WatchlistNote } from './badges';
+import { FollowUpBadge, HandleBadge, TagBadge } from './badges';
+import { FeedToggle } from './feed-toggle';
 import { StageSelect } from './stage-select';
 
 const HEADING = 'text-sm font-semibold';
@@ -181,6 +181,7 @@ export function ContactDetails({
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
         <FollowUpReminder contact={contact} />
         <LastInteraction contact={contact} />
+        <FeedToggle contact={contact} />
         {contact.pipelineTrack && (
           <section>
             <h3 className={HEADING}>{PIPELINE_TRACK_LABELS[contact.pipelineTrack]}</h3>
@@ -213,9 +214,6 @@ export function ContactDetails({
                 <TagBadge key={tag} tag={tag} />
               ))}
             </div>
-            {contact.tags.includes(WATCHLIST_TAG) && (
-              <WatchlistNote platforms={contact.handles.map(({ platform }) => platform)} />
-            )}
           </section>
         )}
         <section>

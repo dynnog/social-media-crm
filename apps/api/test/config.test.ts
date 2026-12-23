@@ -21,6 +21,20 @@ describe('readConfig', () => {
     expect(readConfig({ DATABASE_URL: url }).database).toEqual({ kind: 'postgres', url });
   });
 
+  it.each([
+    [undefined, 3],
+    ['7', 7],
+    ['0', 1],
+    ['-5', 1],
+    ['90', 30],
+  ])('reads WATCHLIST_WINDOW_DAYS=%s as %s', (WATCHLIST_WINDOW_DAYS, days) => {
+    expect(readConfig({ WATCHLIST_WINDOW_DAYS }).watchlistWindowDays).toBe(days);
+  });
+
+  it.each(['2.5', 'soon'])('rejects WATCHLIST_WINDOW_DAYS=%s', (WATCHLIST_WINDOW_DAYS) => {
+    expect(() => readConfig({ WATCHLIST_WINDOW_DAYS })).toThrow(/WATCHLIST_WINDOW_DAYS/);
+  });
+
   it('reads the port, origins and read limits, with defaults', () => {
     expect(readConfig({ API_PORT: '' })).toMatchObject({
       port: 4000,

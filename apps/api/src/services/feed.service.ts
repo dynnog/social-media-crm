@@ -12,6 +12,8 @@ import {
 } from '@social-crm/core';
 import { parseInput } from './parse-input.js';
 
+const DAY_MS = 86_400_000;
+
 export interface FeedService {
   /**
    * Posts from all of the user's accounts, newest first, optionally filtered.
@@ -29,10 +31,21 @@ export interface FeedService {
   triagePost(input: TriagePostInput): Promise<FeedPost>;
 }
 
-export function createFeedService(deps: { posts: PostRepository }): FeedService {
+export function createFeedService(deps: {
+  posts: PostRepository;
+  now: () => Date;
+}): FeedService {
   return {
     async listFeed(input) {
-      const { limit, cursor, needsReply, ...filter } = parseInput(listFeedInputSchema, input);
+      const { limit, cursor, needsReply, sinceDays, ...rest } = parseInput(
+        listFeedInputSchema,
+        input,
+      );
+      const publishedSince =
+        sinceDays === undefined
+          ? undefined
+          : new Date(deps.now().getTime() - sinceDays * DAY_MS).toISOString();
+      const filter = { ...rest, publishedSince };
       const after = decodeCursor(cursor);
       const [rows, needsReplyCount] = await Promise.all([
         deps.posts.listFeed({ ...filter, needsReply, after, limit: limit + 1 }),

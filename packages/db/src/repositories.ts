@@ -345,6 +345,9 @@ export function createRepositories(db: CrmDatabase): Repositories {
         inArray(unifiedPosts.connectedAccountId, filter.connectedAccountIds),
       filter.feedSourceTypes && inArray(unifiedPosts.feedSourceType, filter.feedSourceTypes),
       filter.contactId ? isAuthor(filter.userId, filter.contactId) : undefined,
+      filter.publishedSince
+        ? gte(unifiedPosts.publishedAt, new Date(filter.publishedSince))
+        : undefined,
     );
 
   const matchesContact = ({ userId, search, tag, anyTag, staleSince, ...filter }: ContactFilter) => {
@@ -791,6 +794,84 @@ export function createRepositories(db: CrmDatabase): Repositories {
             return onlyContact(await withHandles([row], tx));
           }),
         );
+      },
+
+      createMissing(contacts) {
+        return db.transaction(async (tx) => {
+          const keyOf = (item: { userId: string; platform: string; handle: string }) =>
+            `${item.userId}:${item.platform}:${item.handle}`;
+          const rows = contacts.map(({ handles, ...contact }) => ({
+            contact: { ...contact, id: crypto.randomUUID() },
+            handles: handles.map((handle) => ({ ...handle, userId: contact.userId })),
+          }));
+          const wanted = rows.flatMap((row) => row.handles);
+          const stored =
+            wanted.length === 0
+              ? []
+              : await tx
+                  .select()
+                  .from(crmContactHandles)
+                  .where(inArray(crmContactHandles.handle, [...new Set(wanted.map((h) => h.handle))]));
+          const taken = new Set(stored.map(keyOf));
+          const missing = rows.filter((row) => !row.handles.some((item) => taken.has(keyOf(item))));
+          if (missing.length === 0) return 0;
+
+          await tx.insert(crmContacts).values(
+            missing.map(({ contact }) => ({
+              ...contact,
+              nextFollowUpAt: toDate(contact.nextFollowUpAt),
+            })),
+          );
+          const handles = missing.flatMap((row) =>
+            row.handles.map((handle) => ({ ...handle, contactId: row.contact.id })),
+          );
+          if (handles.length === 0) return missing.length;
+          const saved = await tx
+            .insert(crmContactHandles)
+            .values(handles)
+            .onConflictDoNothing()
+            .returning({ contactId: crmContactHandles.contactId });
+          // Somebody else was given a handle since it was looked up.
+          const counts = Map.groupBy(saved, (row) => row.contactId);
+          const beaten = missing.filter(
+            (row) => (counts.get(row.contact.id)?.length ?? 0) < row.handles.length,
+          );
+          if (beaten.length > 0) {
+            const ids = beaten.map((row) => row.contact.id);
+            await tx.delete(crmContacts).where(inArray(crmContacts.id, ids));
+          }
+          return missing.length - beaten.length;
+        });
+      },
+
+      async retag(userId, contactIds, decide) {
+        const ids = [...new Set(contactIds)];
+        if (ids.length === 0) return null;
+        return db.transaction(async (tx) => {
+          const stored = await tx
+            .select({
+              id: crmContacts.id,
+              displayName: crmContacts.displayName,
+              tags: crmContacts.tags,
+            })
+            .from(crmContacts)
+            .where(and(eq(crmContacts.userId, userId), inArray(crmContacts.id, ids)))
+            // Always in the same order, so that two of these cannot wait for each other.
+            .orderBy(asc(crmContacts.id))
+            .for('update');
+          const found = new Set(stored.map((contact) => contact.id));
+          const unknown = ids.find((id) => !found.has(id));
+          if (unknown !== undefined) return unknown;
+          for (const contact of stored) {
+            const tags = decide(contact);
+            if (tags.join('\n') === contact.tags.join('\n')) continue;
+            await tx
+              .update(crmContacts)
+              .set({ tags, updatedAt: sql`now()` })
+              .where(isContact(userId, contact.id));
+          }
+          return null;
+        });
       },
 
       async delete(userId, contactId) {

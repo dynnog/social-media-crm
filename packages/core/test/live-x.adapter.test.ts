@@ -212,6 +212,102 @@ describe('LiveXAdapter reading posts', () => {
   });
 });
 
+describe('LiveXAdapter with a time window', () => {
+  const SINCE = '2026-05-29T12:00:00.000Z';
+  /** Ids of posts carry the time in the bits above the 22nd. */
+  const idAt = (time: string) => String(BigInt(Date.parse(time) - 1_288_834_974_657) << 22n);
+  const paramsFor = async (extra: Partial<PostQuery>, source: FeedSourceType = 'watchlist') => {
+    const { adapter, requests } = setUp(({ path }) =>
+      path.includes('/by/username/') ? { body: { data: fan } } : { body: {} },
+    );
+    await adapter.fetchPosts(account, query(source, { watchedHandle: 'fan', ...extra }));
+    return requests.at(-1)?.params;
+  };
+
+  it('asks X for nothing older, so that it is not billed', async () => {
+    expect(await paramsFor({ since: SINCE })).toMatchObject({ start_time: '2026-05-29T12:00:00Z' });
+    expect(await paramsFor({})).not.toHaveProperty('start_time');
+    expect(await paramsFor({}, 'owned')).not.toHaveProperty('start_time');
+  });
+
+  it('only goes on from the last post if that lies in the window', async () => {
+    const newer = idAt('2026-05-30T00:00:00.000Z');
+    const older = idAt('2026-05-20T00:00:00.000Z');
+    expect(await paramsFor({ since: SINCE, sinceId: newer })).toMatchObject({
+      start_time: '2026-05-29T12:00:00Z',
+      since_id: newer,
+    });
+    expect(await paramsFor({ since: SINCE, sinceId: older })).not.toHaveProperty('since_id');
+    expect(await paramsFor({ sinceId: older })).toMatchObject({ since_id: older });
+  });
+});
+
+describe('LiveXAdapter following', () => {
+  const people = Array.from({ length: 3 }, (_, index) => ({
+    id: String(index),
+    username: `Person${index}`,
+    name: index === 1 ? ' ' : `Person ${index}`,
+    ...(index === 0 && { description: ' Writes things. ' }),
+  }));
+
+  it('reads whom the account follows, and pays only for those returned', async () => {
+    const { adapter, requests } = setUp(() => ({ body: { data: people, meta: { next_token: 'x' } } }));
+    const { budget, used } = makeBudget();
+    expect(await adapter.fetchFollowing(account, { limit: 50, budget })).toEqual({
+      accounts: [
+        { handle: 'person0', displayName: 'Person 0', bio: 'Writes things.' },
+        { handle: 'person1', displayName: 'Person1', bio: '' },
+        { handle: 'person2', displayName: 'Person 2', bio: '' },
+      ],
+      budgetLimited: false,
+    });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({
+      method: 'GET',
+      path: 'api.x.com/2/users/1000/following',
+      headers: { authorization: 'Bearer token-1' },
+      params: { max_results: '50', 'user.fields': 'name,username,description' },
+    });
+    expect(used()).toBe(3);
+  });
+
+  it('reads no more than the budget allows, down to nothing', async () => {
+    const { adapter, requests } = setUp(({ params }) => ({
+      body: { data: people.slice(0, Number(params['max_results'])) },
+    }));
+    const { budget, used } = makeBudget(2);
+    const first = await adapter.fetchFollowing(account, { limit: 50, budget });
+    expect(first).toMatchObject({ accounts: [{}, {}], budgetLimited: true });
+    expect(requests[0]?.params['max_results']).toBe('2');
+    expect(used()).toBe(2);
+
+    expect(await adapter.fetchFollowing(account, { limit: 50, budget })).toEqual({
+      accounts: [],
+      budgetLimited: true,
+    });
+    expect(requests).toHaveLength(1);
+    await expect(adapter.fetchFollowing(account, { limit: 1 })).rejects.toThrow('read budget');
+  });
+
+  it('accepts following nobody, and gives back what a refusal did not cost', async () => {
+    const empty = setUp(() => ({ body: { meta: { result_count: 0 } } }));
+    const { budget, used } = makeBudget();
+    expect((await empty.adapter.fetchFollowing(account, { limit: 5, budget })).accounts).toEqual([]);
+    const statuses = [
+      [401, AuthExpiredError],
+      [402, SpendLimitError],
+      [429, RateLimitError],
+    ] as const;
+    for (const [status, error] of statuses) {
+      const { adapter } = setUp(() => ({ status }));
+      await expect(adapter.fetchFollowing(account, { limit: 5, budget })).rejects.toThrow(error);
+    }
+    const { adapter } = setUp(() => ({ status: 403 }));
+    await expect(adapter.fetchFollowing(account, { limit: 5, budget })).rejects.toThrow(/Reconnect/);
+    expect(used()).toBe(0);
+  });
+});
+
 describe('LiveXAdapter comments', () => {
   it('maps a thread, linking nested replies and own replies', async () => {
     const post = await onePost('owned');

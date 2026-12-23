@@ -85,7 +85,8 @@ export abstract class MockAdapter implements PlatformAdapter {
     const posts = this.fixturesFor(account)
       .filter((fixture) => fixture.source === query.sourceType)
       .map((fixture) => this.toPost(account, fixture))
-      .filter((post) => !query.watchedHandle || post.authorHandle === query.watchedHandle);
+      .filter((post) => !query.watchedHandle || post.authorHandle === query.watchedHandle)
+      .filter((post) => !query.since || post.publishedAt >= query.since);
     const page = paginateInMemory(posts, query, 'desc', byPublishedAt);
     return { ...page, metrics: page.items.map((post) => this.metricsFor(account, post)) };
   }

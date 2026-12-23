@@ -82,6 +82,9 @@ uses its own database, `.data/pglite-live`. All settings are described in `.env.
 - **X reads cost money.** Every X read must reserve from the `ReadBudget` first. The limits are
   `X_MAX_READS_PER_SYNC` (100) and `X_MAX_READS_PER_DAY` (200, UTC), counted in
   `api_usage_ledger`. Reaching one ends the sync with `budgetLimited: true`, not an error.
+- **Watchlist window:** posts by watched accounts older than `WATCHLIST_WINDOW_DAYS` (3, from 1 to
+  30) are not read, through `since` in `PostQuery`. X gets it as `start_time`, so it does not bill
+  older posts. Meta cannot be asked, so the adapter drops them. Own posts and mentions have no window.
 - **Watchlist:** contacts tagged `watchlist` are the accounts whose posts are read. The next sync
   picks up any change to them.
 - **Logins:** `meta` (Instagram and Facebook), `threads` and `x` have separate app credentials.
@@ -105,7 +108,8 @@ nothing was published.
 ## Needs reply
 
 `GET /api/feed?needsReply=true` lists posts with an `unansweredCount` above 0 and combines with
-every other filter. Each feed page has `needsReplyCount`, the total under the other filters.
+every other filter, such as `sinceDays` (1 to 365). Each feed page has `needsReplyCount`, the total
+under the other filters.
 
 - **The rule** is described at `FeedPost.unansweredCount` and implemented once, as `isUnanswered` in
   `packages/db/src/repositories.ts`. On `inline_api` posts it counts comments by other people,
@@ -221,7 +225,18 @@ header cannot connect.
 | `POST /api/contacts/:contactId/interactions` | Logs an interaction, now or at `timestamp` |
 | `POST /api/contacts/:contactId/follow-up/complete` | Logs an interaction now and clears the follow-up in one step. Without a follow-up, only logs. |
 | `GET /api/feed?contactId=` | Posts by that contact's handles |
+| `POST /api/contacts/feed-selection` | `includeIds` and `excludeIds`: adds or removes the `watchlist` tag, up to 200 contacts, all or nothing |
+| `POST /api/contacts/import/linkedin-csv` | `{ csv }`: the `Connections.csv` from LinkedIn's data export, up to 2 MB and 2,000 rows |
+| `POST /api/contacts/import/x-following` | Whom an X account follows, up to 100. Costs money in live mode. |
 
+- **"Show in feed"** in the web app is the `watchlist` tag and nothing else. Do not store it twice.
+- **Imports** only add contacts, through `createMissing()`: someone whose handle is known is skipped
+  and never changed, so repeating one is harmless. Nobody is put on the watchlist unless asked.
+- **LinkedIn** is only a platform for contact handles. There is no adapter, and it must never be
+  scraped: people come from the user's own export, read by `parseLinkedInConnections()`.
+  `linkedInHandleOf()` is the only place that accepts a profile link.
+- **X following** reserves from the same `ReadBudget` as sync (`x-budget.ts`). It needs the login
+  permission `follows.read`, so accounts connected before that have to be reconnected.
 - **Handles and tags** are normalized by the Zod schemas in `core`: trimmed, lowercase, without `@`
   or repeats. That is how a post's `authorHandle` finds its contact.
 - **One contact per handle:** a handle in use fails with `HandleTakenError` (409), which names its

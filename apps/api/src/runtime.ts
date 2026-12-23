@@ -19,7 +19,7 @@ import { createCredentialStore } from './services/credential-store.js';
 
 /** Builds the services for a configuration. Used by every entry point, HTTP or not. */
 export function createRuntime(options: {
-  config: Pick<Config, 'platforms' | 'xReadLimits' | 'ai' | 'briefingSchedule'>;
+  config: Pick<Config, 'platforms' | 'xReadLimits' | 'watchlistWindowDays' | 'ai' | 'briefingSchedule'>;
   repositories: Repositories;
   http: HttpClient;
   /** For the AI provider, which takes much longer to answer than the platforms. */
@@ -33,6 +33,7 @@ export function createRuntime(options: {
   const common = {
     repositories,
     xReadLimits: config.xReadLimits,
+    watchlistWindowDays: config.watchlistWindowDays,
     ai:
       ai.provider === 'anthropic'
         ? new AnthropicAiProvider({ ...ai, http: options.aiHttp })

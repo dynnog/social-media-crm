@@ -5,10 +5,13 @@ import {
   manualReplyUrl,
   MockAiProvider,
   movePipeline,
+  parseLinkedInConnections,
   NOT_IN_PIPELINE,
   replyCapabilityFor,
   repurposeInputSchema,
   stableId,
+  ValidationError,
+  WATCHLIST_TAG,
   type AccountOverview,
   type AiBriefing,
   type Capabilities,
@@ -330,6 +333,47 @@ export function installFakeApi(data: {
       });
       return Response.json({ drafts: drafts.map(finishDraft) });
     }
+    if (url.pathname === '/api/contacts/feed-selection') {
+      const { includeIds, excludeIds } = body as { includeIds: string[]; excludeIds: string[] };
+      const before = contacts;
+      contacts = contacts.map((contact) => {
+        const others = contact.tags.filter((tag) => tag !== WATCHLIST_TAG);
+        if (excludeIds.includes(contact.id)) return { ...contact, tags: others };
+        return includeIds.includes(contact.id)
+          ? { ...contact, tags: [...others, WATCHLIST_TAG] }
+          : contact;
+      });
+      const isIn = (contact: CrmContact) => contact.tags.includes(WATCHLIST_TAG);
+      return Response.json({
+        added: contacts.filter((contact, index) => isIn(contact) && !isIn(before[index] ?? contact))
+          .length,
+        removed: before.filter((contact, index) => isIn(contact) && !isIn(contacts[index] ?? contact))
+          .length,
+        inFeed: contacts.filter(isIn).length,
+      });
+    }
+    if (url.pathname === '/api/contacts/import/linkedin-csv') {
+      try {
+        const { connections, ...counts } = parseLinkedInConnections((body as { csv: string }).csv);
+        const known = new Set(contacts.flatMap((contact) => contact.handles.map((h) => h.handle)));
+        const added = connections.filter(({ handle }) => !known.has(handle));
+        contacts = [
+          ...added.map(({ displayName, handle, headline }) =>
+            makeContact(displayName, { notes: headline, handles: [{ platform: 'linkedin', handle }] }),
+          ),
+          ...contacts,
+        ];
+        const skipped = connections.length - added.length;
+        return Response.json({ imported: added.length, skipped, ...counts });
+      } catch (error) {
+        if (error instanceof ValidationError) return apiError(400, error.code, error.message);
+        throw error;
+      }
+    }
+    if (url.pathname === '/api/contacts/import/x-following') {
+      const { limit } = body as { limit: number };
+      return Response.json({ imported: limit, skipped: 1, budgetLimited: false });
+    }
     if (url.pathname.startsWith('/api/contacts')) {
       const [contactId, resource] = url.pathname.split('/').slice(3);
       try {
@@ -370,7 +414,12 @@ export function installFakeApi(data: {
       const contactId = url.searchParams.get('contactId');
       const start = Number(url.searchParams.get('cursor') ?? 0);
       const end = start + Number(url.searchParams.get('limit'));
-      const matching = matches.filter((post) => !contactId || post.contact?.id === contactId);
+      const sinceDays = url.searchParams.get('sinceDays');
+      const oldest = sinceDays ? Date.now() - Number(sinceDays) * 86_400_000 : 0;
+      const matching = matches.filter(
+        (post) =>
+          (!contactId || post.contact?.id === contactId) && Date.parse(post.publishedAt) >= oldest,
+      );
       const waiting = matching.filter((post) => post.unansweredCount > 0);
       const visible = url.searchParams.has('needsReply') ? waiting : matching;
       return Response.json({

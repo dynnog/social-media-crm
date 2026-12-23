@@ -344,3 +344,91 @@ it.each(['0003_crm_pipelines', '0004_ai_briefings'])('only adds nullable columns
     expect(statement).not.toMatch(/NOT NULL|DEFAULT/);
   }
 });
+
+describe('LinkedIn handles', () => {
+  it('only adds a value to the list of platforms', () => {
+    const file = readFileSync(join(migrationsFolder, '0005_linkedin_crm_handle.sql'), 'utf8');
+    expect(file.trim()).toBe(
+      `ALTER TYPE "public"."platform" ADD VALUE IF NOT EXISTS 'linkedin';`,
+    );
+  });
+
+  it('belong to one contact, like any other', async () => {
+    const handle: CrmContactHandle = { platform: 'linkedin', handle: 'josé-garcía-1a2b' };
+    const contact = await add('José', { handles: [handle, x('jose')] });
+    expect(contact.handles).toEqual([x('jose'), handle]);
+    expect((await contacts.findByHandle(USER, handle))?.id).toBe(contact.id);
+    expect(await names({ search: 'garcía' })).toEqual(['José']);
+    await expect(add('Other', { handles: [handle] })).rejects.toThrow(HandleTakenError);
+    // The same name elsewhere is somebody else.
+    await add('Namesake', { handles: [{ ...handle, platform: 'instagram' }] });
+  });
+});
+
+describe('adding many contacts', () => {
+  const person = (displayName: string, handles: CrmContactHandle[]): NewContact => ({
+    userId: USER,
+    displayName,
+    notes: '',
+    tags: [],
+    handles,
+    ...NOT_IN_PIPELINE,
+    nextFollowUpAt: null,
+    nextFollowUpNote: null,
+  });
+
+  it('leaves out those with a handle in use, and changes nobody', async () => {
+    const known = await add('Known', { handles: [x('known')], notes: 'Mine' });
+    const list = [person('New', [x('new')]), person('Renamed', [x('known')]), person('No handle', [])];
+    expect(await contacts.createMissing(list)).toBe(2);
+    expect((await names({})).sort()).toEqual(['Known', 'New', 'No handle']);
+    expect(await contacts.find(USER, known.id)).toEqual(known);
+    expect(await contacts.createMissing(list.slice(0, 2))).toBe(0);
+    expect(await contacts.createMissing([])).toBe(0);
+  });
+
+  it('does not mind who else tracks the same person', async () => {
+    // The demo user has this one.
+    expect(await contacts.createMissing([person('Maya', [x('mayamakes')])])).toBe(1);
+  });
+
+  it('handles as many as an import may have', async () => {
+    const many = Array.from({ length: 2_000 }, (_, index) => person(`P${index}`, [x(`p${index}`)]));
+    expect(await contacts.createMissing(many)).toBe(2_000);
+    expect(await contacts.createMissing(many)).toBe(0);
+    expect(await contacts.count({ userId: USER })).toBe(2_000);
+  });
+});
+
+describe('changing the tags of several contacts', () => {
+  it('changes all of them or none', async () => {
+    const [ana, bo] = [await add('Ana', { tags: ['vip'] }), await add('Bo')];
+    const both = [ana.id, bo.id, ana.id];
+    expect(await contacts.retag(USER, both, ({ tags }) => [...tags, 'new'])).toBeNull();
+    expect((await contacts.find(USER, ana.id))?.tags).toEqual(['vip', 'new']);
+    expect((await contacts.find(USER, bo.id))?.tags).toEqual(['new']);
+
+    expect(await contacts.retag(USER, [ana.id, MISSING], () => [])).toBe(MISSING);
+    // Another user's contacts are as good as missing.
+    expect(await contacts.retag(SEED_USER_ID, [ana.id], () => [])).toBe(ana.id);
+    const failing = contacts.retag(USER, both, ({ displayName }) => {
+      if (displayName === 'Bo') throw new Error('no');
+      return [];
+    });
+    await expect(failing).rejects.toThrow('no');
+    expect((await contacts.find(USER, ana.id))?.tags).toEqual(['vip', 'new']);
+    expect(await contacts.retag(USER, [], () => [])).toBeNull();
+  });
+});
+
+it('filters the feed by when posts were published', async () => {
+  const all = await repositories.posts.listFeed({ userId: SEED_USER_ID, after: null, limit: 100 });
+  const middle = all[Math.floor(all.length / 2)]?.publishedAt ?? '';
+  const filter = { userId: SEED_USER_ID, publishedSince: middle };
+  const recent = await repositories.posts.listFeed({ ...filter, after: null, limit: 100 });
+  expect(recent).toEqual(all.filter((post) => post.publishedAt >= middle));
+  expect(recent.length).toBeLessThan(all.length);
+  expect(await repositories.posts.countNeedingReply(filter)).toBe(
+    recent.filter((post) => post.unansweredCount > 0).length,
+  );
+});

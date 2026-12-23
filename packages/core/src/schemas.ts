@@ -19,14 +19,23 @@ import {
   type CrmContact,
   type FeedPage,
   type FeedPost,
+  type FeedSelectionResult,
+  type LinkedInImportResult,
   type MetricSnapshot,
   type SyncReport,
   type ThreadComment,
   type UnifiedComment,
   type UnifiedPost,
+  type XFollowingImportResult,
 } from './types.js';
 import { PIPELINE_STAGES, PIPELINE_TRACKS } from './pipeline.js';
 import { replyCapabilityFor } from './reply-policy.js';
+
+export const MAX_TAGS = 50;
+/** How many contacts can be added to or removed from the feed at once. */
+export const MAX_FEED_SELECTION = 200;
+/** The most accounts that one import from X reads, because each one costs money. */
+export const MAX_X_FOLLOWING = 100;
 
 export const platformSchema = z.enum(PLATFORMS);
 export const feedSourceTypeSchema = z.enum(FEED_SOURCE_TYPES);
@@ -84,7 +93,7 @@ export const crmContactSchema = z.object({
   notes: z.string().max(10_000),
   tags: z
     .array(tagSchema)
-    .max(50)
+    .max(MAX_TAGS)
     .overwrite((tags) => uniqueBy(tags, (tag) => tag)),
   handles: z
     .array(crmContactHandleSchema)
@@ -191,6 +200,25 @@ export const contactPageSchema = z.object({
   tags: z.array(tagSchema),
 }) satisfies z.ZodType<ContactPage>;
 
+export const feedSelectionResultSchema = z.object({
+  added: total,
+  removed: total,
+  inFeed: total,
+}) satisfies z.ZodType<FeedSelectionResult>;
+
+export const linkedInImportResultSchema = z.object({
+  imported: total,
+  skipped: total,
+  invalid: total,
+  totalRows: total,
+}) satisfies z.ZodType<LinkedInImportResult>;
+
+export const xFollowingImportResultSchema = z.object({
+  imported: total,
+  skipped: total,
+  budgetLimited: z.boolean(),
+}) satisfies z.ZodType<XFollowingImportResult>;
+
 export const commentThreadSchema = z.object({
   items: z.array(threadCommentSchema),
   nextCursor,
@@ -272,6 +300,8 @@ export const listFeedInputSchema = z.object({
   contactId: id.optional(),
   /** Only posts with an `unansweredCount` above 0. */
   needsReply: z.boolean().default(false),
+  /** Only posts from this many days up to now. */
+  sinceDays: z.int().min(1).max(365).optional(),
   ...pageInput,
 });
 export type ListFeedInput = z.input<typeof listFeedInputSchema>;
@@ -401,3 +431,34 @@ export const listContactsInputSchema = z.object({
   ...pageInput,
 });
 export type ListContactsInput = z.input<typeof listContactsInputSchema>;
+
+export const setFeedSelectionInputSchema = z
+  .object({
+    userId: id,
+    /** Contacts whose posts sync should read, and those whose posts it should not. */
+    includeIds: z.array(id).default([]),
+    excludeIds: z.array(id).default([]),
+  })
+  .refine(
+    ({ includeIds, excludeIds }) => includeIds.length + excludeIds.length <= MAX_FEED_SELECTION,
+    `Change at most ${MAX_FEED_SELECTION} contacts at once`,
+  )
+  .refine(
+    ({ includeIds, excludeIds }) => !includeIds.some((contactId) => excludeIds.includes(contactId)),
+    'A contact cannot be both in includeIds and in excludeIds',
+  );
+export type SetFeedSelectionInput = z.input<typeof setFeedSelectionInputSchema>;
+
+/** `parseLinkedInConnections` has the rules for what is in it. */
+export const importLinkedInCsvInputSchema = z.object({ userId: id, csv: z.string().min(1) });
+export type ImportLinkedInCsvInput = z.input<typeof importLinkedInCsvInputSchema>;
+
+export const importXFollowingInputSchema = z.object({
+  userId: id,
+  /** Whose followed accounts to import. Has to be an X account. */
+  connectedAccountId: id,
+  limit: z.int().min(1).max(MAX_X_FOLLOWING).default(50),
+  /** Also shows their posts in the feed, which every sync then pays for. */
+  addToFeed: z.boolean().default(false),
+});
+export type ImportXFollowingInput = z.input<typeof importXFollowingInputSchema>;

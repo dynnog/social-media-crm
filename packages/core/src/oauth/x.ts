@@ -17,8 +17,11 @@ import {
 } from './shared.js';
 
 const TOKEN_URL = 'https://api.x.com/2/oauth2/token';
-/** `offline.access` is what makes X issue a refresh token. */
-const SCOPES = 'tweet.read tweet.write users.read offline.access';
+/**
+ * `offline.access` is what makes X issue a refresh token. `follows.read` is only for
+ * importing contacts, and logins from before it was added have to be renewed for that.
+ */
+const SCOPES = 'tweet.read tweet.write users.read follows.read offline.access';
 
 const basicAuth = (id: string, secret: string): string => {
   const encoded = toBase64Url(utf8(`${encodeURIComponent(id)}:${encodeURIComponent(secret)}`));

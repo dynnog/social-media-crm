@@ -2,6 +2,9 @@ import cors from '@fastify/cors';
 import {
   createContactInputSchema,
   feedSourceTypeSchema,
+  importLinkedInCsvInputSchema,
+  importXFollowingInputSchema,
+  MAX_LINKEDIN_CSV_BYTES,
   OAUTH_PROVIDERS,
   pipelineStageSchema,
   pipelineTrackSchema,
@@ -54,6 +57,7 @@ const feedQuerySchema = z.object({
   feedSourceType: feedSourceTypeSchema.optional(),
   contactId: z.string().optional(),
   needsReply: flag,
+  sinceDays: z.coerce.number().optional(),
 });
 const contactsQuerySchema = z.object({
   ...pageQuery,
@@ -68,6 +72,14 @@ const contactParamsSchema = z.object({ contactId: z.string() });
 const newContactBodySchema = createContactInputSchema.omit({ userId: true });
 const contactChangesBodySchema = updateContactInputSchema.omit({ userId: true, contactId: true });
 const interactionBodySchema = recordInteractionInputSchema.omit({ userId: true, contactId: true });
+const feedSelectionBodySchema = z.object({
+  includeIds: z.array(z.string()).optional(),
+  excludeIds: z.array(z.string()).optional(),
+});
+const linkedInCsvBodySchema = importLinkedInCsvInputSchema.omit({ userId: true });
+const xFollowingBodySchema = importXFollowingInputSchema.omit({ userId: true });
+/** Line breaks and quotes take two characters in JSON. The service checks the real size. */
+const CSV_BODY_LIMIT = 2 * MAX_LINKEDIN_CSV_BYTES;
 const commentsQuerySchema = z.object(pageQuery);
 const postParamsSchema = z.object({ postId: z.string() });
 const replyBodySchema = replyInputSchema.omit({ userId: true, postId: true });
@@ -154,6 +166,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       feedSourceTypes: only(query.feedSourceType),
       contactId: query.contactId,
       needsReply: query.needsReply,
+      sinceDays: query.sinceDays,
     });
   });
 
@@ -193,6 +206,18 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const input = parseInput(newContactBodySchema, request.body);
     return reply.status(201).send(await services.crm.createContact({ ...input, userId }));
   });
+
+  app.post('/api/contacts/feed-selection', (request) =>
+    services.crm.setFeedSelection({ ...parseInput(feedSelectionBodySchema, request.body), userId }),
+  );
+
+  app.post('/api/contacts/import/linkedin-csv', { bodyLimit: CSV_BODY_LIMIT }, (request) =>
+    services.crm.importLinkedInCsv({ ...parseInput(linkedInCsvBodySchema, request.body), userId }),
+  );
+
+  app.post('/api/contacts/import/x-following', (request) =>
+    services.crm.importXFollowing({ ...parseInput(xFollowingBodySchema, request.body), userId }),
+  );
 
   app.get('/api/contacts/:contactId', (request) =>
     services.crm.getContact({ ...parseInput(contactParamsSchema, request.params), userId }),

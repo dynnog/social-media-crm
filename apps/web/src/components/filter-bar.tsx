@@ -11,7 +11,10 @@ export const NO_FILTERS: FeedFilters = {
   feedSourceType: null,
   contactId: null,
   needsReply: null,
+  sinceDays: null,
 };
+
+const RECENT_DAYS = 3;
 
 function SourceTab(props: { active: boolean; onClick: () => void; children: ReactNode }) {
   return (
@@ -93,6 +96,14 @@ export function FilterBar({
             </Pill>
           ))}
         </div>
+        <Pill
+          active={filters.sinceDays !== null}
+          onClick={() =>
+            onChange({ ...filters, sinceDays: filters.sinceDays === null ? RECENT_DAYS : null })
+          }
+        >
+          Last {RECENT_DAYS} days
+        </Pill>
         <select
           aria-label="Connected account"
           value={filters.connectedAccountId ?? ''}

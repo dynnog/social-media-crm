@@ -18,7 +18,8 @@ import {
   type LiveOAuth,
   type OAuthService,
 } from './services/oauth.service.js';
-import { createSyncService, type ReadLimits, type SyncService } from './services/sync.service.js';
+import { createSyncService, type SyncService } from './services/sync.service.js';
+import type { ReadLimits } from './services/x-budget.js';
 
 export type {
   AccountService,
@@ -41,6 +42,7 @@ export interface Services {
 }
 
 export const DEFAULT_X_READ_LIMITS: ReadLimits = { perSync: 100, perDay: 200 };
+export const DEFAULT_WATCHLIST_WINDOW_DAYS = 3;
 
 export const DEFAULT_BRIEFING_SCHEDULE: BriefingSchedule = {
   enabled: false,
@@ -54,6 +56,8 @@ export interface ServiceDependencies {
   /** Present in live mode only. */
   live?: LiveOAuth;
   xReadLimits?: ReadLimits;
+  /** How far back sync reads the posts of watched accounts. */
+  watchlistWindowDays?: number;
   /** Writes briefings and drafts. The mock, if left out. */
   ai?: AiProvider;
   /** Whether there is an API key for a real provider, used or not. */
@@ -78,13 +82,16 @@ export function createServices(deps: ServiceDependencies): Services {
     ai = new MockAiProvider(),
     aiConfigured = ai.name !== 'mock',
     briefingSchedule = DEFAULT_BRIEFING_SCHEDULE,
+    xReadLimits = DEFAULT_X_READ_LIMITS,
+    watchlistWindowDays = DEFAULT_WATCHLIST_WINDOW_DAYS,
     now = () => new Date(),
     reportError = () => {},
   } = deps;
-  const { accounts, posts, comments, contacts, briefings, outbox, oauthStates } = repositories;
+  const { accounts, posts, comments, contacts, briefings, outbox, oauthStates, usage } =
+    repositories;
   return {
     accounts: createAccountService({ accounts }),
-    feed: createFeedService({ posts }),
+    feed: createFeedService({ posts, now }),
     comments: createCommentService({
       accounts,
       posts,
@@ -94,7 +101,7 @@ export function createServices(deps: ServiceDependencies): Services {
       adapters,
       reportError,
     }),
-    crm: createCrmService({ contacts, posts, now }),
+    crm: createCrmService({ accounts, contacts, posts, usage, adapters, xReadLimits, now }),
     briefings: createBriefingService({
       accounts,
       posts,
@@ -119,7 +126,8 @@ export function createServices(deps: ServiceDependencies): Services {
     sync: createSyncService({
       repositories,
       adapters,
-      xReadLimits: deps.xReadLimits ?? DEFAULT_X_READ_LIMITS,
+      xReadLimits,
+      watchlistWindowDays,
       now,
       reportError,
     }),

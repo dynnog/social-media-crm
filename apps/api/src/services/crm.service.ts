@@ -1,33 +1,53 @@
 import {
+  AdapterError,
   assertStageOfTrack,
+  AuthExpiredError,
   createContactInputSchema,
   decodeCursor,
   findContactByHandleInputSchema,
   getContactInputSchema,
+  importLinkedInCsvInputSchema,
+  importXFollowingInputSchema,
   listContactsInputSchema,
+  MAX_TAGS,
   movePipeline,
   NEVER_INTERACTED,
   NOT_IN_PIPELINE,
   NotFoundError,
+  parseLinkedInConnections,
+  PlatformMismatchError,
   recordInteractionInputSchema,
+  setFeedSelectionInputSchema,
   toPage,
   updateContactInputSchema,
   ValidationError,
+  WATCHLIST_TAG,
+  type AccountRepository,
+  type AdapterRegistry,
   type ContactDetail,
   type ContactPage,
   type ContactRepository,
   type CreateContactInput,
   type CrmContact,
+  type CrmContactHandle,
+  type FeedSelectionResult,
   type FindContactByHandleInput,
   type FollowUp,
   type GetContactInput,
+  type ImportLinkedInCsvInput,
+  type ImportXFollowingInput,
   type IsoTimestamp,
+  type LinkedInImportResult,
   type ListContactsInput,
   type PostRepository,
   type RecordInteractionInput,
+  type SetFeedSelectionInput,
   type UpdateContactInput,
+  type UsageRepository,
+  type XFollowingImportResult,
 } from '@social-crm/core';
 import { parseInput } from './parse-input.js';
+import { createXBudget, type ReadLimits } from './x-budget.js';
 
 const RECENT_POSTS = 10;
 const DAY_MS = 86_400_000;
@@ -78,14 +98,58 @@ export interface CrmService {
    * longest due first. Also returns every tag in use, whatever the filters.
    */
   listContacts(input: ListContactsInput): Promise<ContactPage>;
+  /**
+   * Chooses whose posts the next syncs read, by adding or removing the `watchlist` tag.
+   * All or nothing: rejects with `NotFoundError` if any of the contacts does not exist.
+   */
+  setFeedSelection(input: SetFeedSelectionInput): Promise<FeedSelectionResult>;
+  /**
+   * Adds the people in a `Connections.csv` from LinkedIn's data export as contacts. Existing
+   * contacts are never changed, so importing a file again adds nothing. LinkedIn is not
+   * contacted, and nobody is added to the feed.
+   */
+  importLinkedInCsv(input: ImportLinkedInCsvInput): Promise<LinkedInImportResult>;
+  /**
+   * Adds accounts that the user follows on X as contacts, in the order X gives them.
+   * Existing contacts are never changed. Each account read counts towards the limits for
+   * reading from X, and if they leave room for fewer, it reads fewer.
+   */
+  importXFollowing(input: ImportXFollowingInput): Promise<XFollowingImportResult>;
 }
 
 export function createCrmService(deps: {
+  accounts: AccountRepository;
   contacts: ContactRepository;
   posts: PostRepository;
+  usage: UsageRepository;
+  adapters: AdapterRegistry;
+  xReadLimits: ReadLimits;
   now: () => Date;
 }): CrmService {
-  const { contacts, posts, now } = deps;
+  const { accounts, contacts, posts, now } = deps;
+
+  /** Leaves everyone alone who is already a contact, and repeats in the list. */
+  async function importPeople(
+    userId: string,
+    people: readonly { handle: CrmContactHandle; displayName: string; notes: string }[],
+    tags: string[] = [],
+  ): Promise<{ imported: number; skipped: number }> {
+    const unique = [...new Map(people.map((person) => [person.handle.handle, person])).values()];
+    const imported = await contacts.createMissing(
+      unique.map(({ handle, displayName, notes }) => ({
+        ...parseInput(createContactInputSchema, {
+          userId,
+          displayName,
+          notes,
+          tags,
+          handles: [handle],
+        }),
+        ...NOT_IN_PIPELINE,
+        ...NO_FOLLOW_UP,
+      })),
+    );
+    return { imported, skipped: people.length - imported };
+  }
 
   /** A future time would hide the contact from follow-up until then. */
   function assertNotFuture(timestamp: IsoTimestamp | null | undefined): void {
@@ -190,6 +254,77 @@ export function createCrmService(deps: {
       };
       const page = toPage(rows, limit, (row) => ({ timestamp: sortedBy(row), id: row.id }));
       return { ...page, tags };
+    },
+
+    async setFeedSelection(input) {
+      const { userId, includeIds, excludeIds } = parseInput(setFeedSelectionInputSchema, input);
+      const included = new Set(includeIds);
+      let added = 0;
+      let removed = 0;
+      const unknown = await contacts.retag(
+        userId,
+        [...includeIds, ...excludeIds],
+        ({ id, displayName, tags }) => {
+          const isTagged = tags.includes(WATCHLIST_TAG);
+          if (included.has(id) === isTagged) return tags;
+          if (isTagged) {
+            removed += 1;
+            return tags.filter((tag) => tag !== WATCHLIST_TAG);
+          }
+          if (tags.length >= MAX_TAGS) {
+            throw new ValidationError(`${displayName} already has ${MAX_TAGS} tags. Remove one first`);
+          }
+          added += 1;
+          return [...tags, WATCHLIST_TAG];
+        },
+      );
+      if (unknown !== null) throw new NotFoundError('contact', unknown);
+      return { added, removed, inFeed: await contacts.count({ userId, tag: WATCHLIST_TAG }) };
+    },
+
+    async importLinkedInCsv(input) {
+      const { userId, csv } = parseInput(importLinkedInCsvInputSchema, input);
+      const { connections, invalid, totalRows } = parseLinkedInConnections(csv);
+      const result = await importPeople(
+        userId,
+        connections.map(({ handle, displayName, headline }) => ({
+          handle: { platform: 'linkedin', handle },
+          displayName,
+          notes: headline,
+        })),
+      );
+      return { ...result, invalid, totalRows };
+    },
+
+    async importXFollowing(input) {
+      const { userId, connectedAccountId, limit, addToFeed } = parseInput(
+        importXFollowingInputSchema,
+        input,
+      );
+      const account = await accounts.find(userId, connectedAccountId);
+      if (!account) throw new NotFoundError('account', connectedAccountId);
+      if (account.platform !== 'x') throw new PlatformMismatchError(account.platform, ['x']);
+      if (account.status !== 'active') throw new AuthExpiredError('x', account.id);
+      const adapter = deps.adapters.get('x');
+      if (!adapter.fetchFollowing) throw new AdapterError('x', 'X cannot be asked whom you follow');
+
+      const budget = createXBudget({ usage: deps.usage, limits: deps.xReadLimits, now, userId });
+      try {
+        const following = await adapter.fetchFollowing(account, { limit, budget });
+        const result = await importPeople(
+          userId,
+          following.accounts.map(({ handle, displayName, bio }) => ({
+            handle: { platform: 'x', handle },
+            displayName,
+            notes: bio,
+          })),
+          addToFeed ? [WATCHLIST_TAG] : [],
+        );
+        return { ...result, budgetLimited: following.budgetLimited };
+      } catch (error) {
+        if (error instanceof AuthExpiredError) await accounts.setStatus(account.id, 'expired');
+        throw error;
+      }
     },
   };
 }

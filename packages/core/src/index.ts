@@ -3,6 +3,8 @@ export * from './pipeline.js';
 export * from './reply-policy.js';
 export * from './schemas.js';
 export * from './errors.js';
+export * from './profile-url.js';
+export * from './importers/linkedin-csv.js';
 export * from './ids.js';
 export * from './pagination.js';
 export * from './adapter.js';
