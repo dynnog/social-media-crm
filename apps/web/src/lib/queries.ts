@@ -65,9 +65,21 @@ const COMMENTS_KEY = 'comments';
 const commentsKey = (postId: string) => [COMMENTS_KEY, postId];
 const FEED_PAGE_SIZE = 10;
 const CONTACTS_PAGE_SIZE = 25;
+/** The most that the API gives at once. */
+const DUE_FOLLOW_UPS_TO_WATCH = 100;
 /** Enough to choose a recent post from. */
 const OWN_POSTS_TO_OFFER = 50;
 const BRIEFINGS_KEY = ['briefings'];
+/**
+ * For what the desktop app notifies about. It reads only the CRM's own database. Slow,
+ * because a sync reloads these at once: only what changes by itself has to wait.
+ */
+const WATCHED = {
+  refetchInterval: 2 * 60_000,
+  refetchIntervalInBackground: true,
+  // Old numbers would make everything since then look new when the notifier starts again.
+  gcTime: 0,
+} as const;
 
 export function useCapabilities() {
   return useQuery({
@@ -297,6 +309,36 @@ export function useOwnPosts() {
     queryKey: [FEED_KEY, 'own'],
     queryFn: ({ signal }) =>
       fetchFeed({ feedSourceType: 'owned' }, OWN_POSTS_TO_OFFER, null, signal),
+  });
+}
+
+/** How many posts need a reply, across all accounts. */
+export function useNeedsReplyCount() {
+  return useQuery({
+    queryKey: [FEED_KEY, 'watched'],
+    queryFn: async ({ signal }) => (await fetchFeed({}, 1, null, signal)).needsReplyCount,
+    ...WATCHED,
+  });
+}
+
+export function useDueFollowUps() {
+  return useQuery({
+    queryKey: [CONTACTS_KEY, 'watched'],
+    queryFn: async ({ signal }) => {
+      const filters = { search: '', tag: null, staleDays: null, pipelineTrack: null };
+      const dueOnly = { ...filters, followUpDue: true as const };
+      return (await fetchContacts(dueOnly, DUE_FOLLOW_UPS_TO_WATCH, null, signal)).items;
+    },
+    ...WATCHED,
+  });
+}
+
+/** `null` if there is none yet. */
+export function useLatestBriefing() {
+  return useQuery({
+    queryKey: [...BRIEFINGS_KEY, 'watched'],
+    queryFn: async ({ signal }) => (await fetchBriefings(null, signal)).items[0] ?? null,
+    ...WATCHED,
   });
 }
 

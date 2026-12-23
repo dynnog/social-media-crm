@@ -6,6 +6,7 @@ import {
 } from '@social-crm/core';
 import { useState, type Ref } from 'react';
 import { ApiError } from '../lib/api-client';
+import { isSocialUrl, openExternalOrSocialWebview, useIsDesktop } from '../lib/desktop-bridge';
 import { PLATFORM_LABELS } from '../lib/labels';
 import { createDraft, useRecordInteraction, type Draft, type useReply } from '../lib/queries';
 import { Button, PRIMARY_BUTTON, TEXT_BUTTON } from './ui';
@@ -166,6 +167,8 @@ export function ManualReply({
   const [hasOpenedPlatform, setHasOpenedPlatform] = useState(false);
   const platform = PLATFORM_LABELS[post.platform];
   const draftTravelsInLink = post.platform === 'x';
+  const url = manualReplyUrl(post, draft);
+  const opensInCompanion = useIsDesktop() && isSocialUrl(url);
 
   const copyDraft = async () => {
     try {
@@ -197,7 +200,8 @@ export function ManualReply({
         className={TEXTAREA}
       />
       <p className="mt-2 text-xs text-muted">
-        You'll reply as whichever account is signed in to {platform} in your browser.
+        You'll reply as whichever account is signed in to {platform} in{' '}
+        {opensInCompanion ? 'the companion window' : 'your browser'}.
       </p>
       <div className="mt-3 flex flex-wrap items-center justify-end gap-3">
         <p role="status" className="mr-auto text-sm text-muted">
@@ -208,11 +212,27 @@ export function ManualReply({
             Copy draft
           </Button>
         )}
+        {opensInCompanion && (
+          <a
+            href={url}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => setHasOpenedPlatform(true)}
+            className={TEXT_BUTTON}
+          >
+            Use my browser
+          </a>
+        )}
         <a
-          href={manualReplyUrl(post, draft)}
+          href={url}
           target="_blank"
           rel="noopener noreferrer"
-          onClick={() => setHasOpenedPlatform(true)}
+          onClick={(event) => {
+            setHasOpenedPlatform(true);
+            if (!opensInCompanion) return;
+            event.preventDefault();
+            void openExternalOrSocialWebview(url, platform);
+          }}
           className={PRIMARY_BUTTON}
         >
           Open in {platform}

@@ -13,6 +13,8 @@
     "test": "turbo run test",
     "mcp:stdio": "pnpm --silent --filter @social-crm/mcp start:stdio",
     "mcp:http": "pnpm --silent --filter @social-crm/mcp start:http",
+    "desktop:dev": "pnpm --filter @social-crm/desktop tauri:dev",
+    "desktop:build": "pnpm --filter @social-crm/desktop tauri:build",
     "db:up": "docker compose up -d --wait postgres",
     "db:down": "docker compose down",
     "db:generate": "pnpm --filter @social-crm/db db:generate",

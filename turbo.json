@@ -12,11 +12,20 @@
       "env": ["NEXT_PUBLIC_API_URL"],
       "outputs": [".next/**", "!.next/cache/**", "!.next/dev/**"]
     },
+    // Only checks that the Rust code compiles. `pnpm desktop:build` makes the program.
+    "@social-crm/desktop#build": {
+      "outputs": []
+    },
     "typecheck": {
       "dependsOn": ["^build"]
     },
     "test": {
       "dependsOn": ["^build"]
+    },
+    // One test compares a list with the one in the desktop app.
+    "@social-crm/web#test": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "../desktop/src-tauri/src/social_webview.rs"]
     },
     "dev": {
       "dependsOn": ["^build"],

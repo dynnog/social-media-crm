@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { DesktopBar } from './desktop-bar';
 
 const PAGES = [
   { href: '/', label: 'Feed' },
@@ -30,6 +31,7 @@ export function SiteNav() {
           </li>
         ))}
       </ul>
+      <DesktopBar />
     </nav>
   );
 }

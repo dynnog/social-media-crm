@@ -26,8 +26,9 @@ their social accounts, with AI briefings and a read-only MCP server. Personal us
 | `apps/api` | Business logic in `src/services`; `src/runtime.ts` builds the services from the config; Fastify server in `src/server.ts`; local entry point `src/dev.ts`, which also starts `src/scheduler.ts` | `core` (`db` only in `dev.ts` and tests) |
 | `apps/mcp` | Read-only MCP server for agents, over stdio (`src/stdio.ts`) and HTTP (`src/http.ts`) | `core`, `api` (`db` only in `startup.ts` and tests) |
 | `apps/web` | Next.js app: feed (`/`) with comments, accounts and sync, contacts (`/contacts`) as a list or a pipeline board, and AI briefings and drafts (`/briefings`). Talks to `apps/api` over HTTP. | `core` |
+| `apps/desktop` | Tauri v2 window around `apps/web`, with notifications and a companion browser window. Rust only, in `src-tauri`. | nothing |
 
-Planned, not started: `apps/desktop` (Tauri), `apps/mobile` (Expo). Clients use the HTTP API or
+Planned, not started: `apps/mobile` (Expo). Clients use the HTTP API or
 call `createServices()` or `createRuntime()` from `apps/api`; none reimplement its logic.
 
 **Route handlers hold no logic.** They turn a request into service input, call one service method
@@ -36,7 +37,8 @@ gets them too. `src/index.ts` and `src/runtime.ts` must not import Fastify.
 
 ## Commands
 
-Needs Node >= 22.12 and pnpm.
+Needs Node >= 22.12 and pnpm. `apps/desktop` also needs Rust and, on Windows, the MSVC build tools
+and WebView2. Without Rust, add `--filter=!@social-crm/desktop` to typecheck, test and build.
 
 ```sh
 pnpm install
@@ -45,6 +47,8 @@ pnpm typecheck      # also: pnpm -r typecheck
 pnpm test           # needs neither Docker nor a build
 pnpm build
 pnpm mcp:http       # MCP on http://127.0.0.1:4100/mcp, needs MCP_AUTH_TOKEN
+pnpm desktop:dev    # desktop app, while `pnpm dev` runs in another terminal
+pnpm desktop:build  # its program and installers, in apps/desktop/src-tauri/target/release
 
 pnpm db:generate --name=<change>   # after editing packages/db/src/schema.ts
 ```
@@ -139,6 +143,28 @@ every other filter. Each feed page has `needsReplyCount`, the total under the ot
 - **Morning briefing:** `generateScheduledBriefing()` decides whether one is due, and a unique index
   allows one for each user and day. The scheduler only calls it every minute, and only from `dev.ts`.
 - **Stored briefings** are parsed when read, so new fields in their schemas must be optional.
+
+## Desktop app
+
+It shows `http://localhost:3000`, in development and when built, and contains neither the web app nor
+the API: `pnpm dev` has to run. So its origin is one that `WEB_ORIGINS` allows by default. If the web
+app is ever bundled, add `http://tauri.localhost` (Windows) or `tauri://localhost`.
+
+- **Two windows.** `main` is the CRM. `social-browser` is the companion: an ordinary browser window
+  for Instagram, X, Threads, Facebook and LinkedIn, where the user signs in and comments by hand.
+- **The companion gets no access.** `capabilities/default.json` lists only `main` and no remote URLs,
+  and `build.rs` puts the app's commands under the same rule. Never add a label, a remote URL or a
+  `core:` permission without the owner's approval. Tests in `lib.rs` send real calls to check it.
+- **Never** inject scripts into the companion, read its pages, cookies or requests, or click in it.
+- **Links:** `validate_social_url()` decides what the companion may open. `SOCIAL_HOSTS` in
+  `desktop-bridge.ts` only chooses the button, and a test keeps both lists equal. Inside, any https
+  page is allowed, because logins need it. Links from `main` to a new tab open the user's browser.
+- **`apps/web` must work without it.** Only `src/lib/desktop-bridge.ts` talks to Tauri, and it falls
+  back to a new tab, or does nothing, in a browser.
+- **`DesktopNotifier`** asks the API every two minutes, and at once after a sync. It never asks a
+  platform. It announces more posts that need a reply, new due follow-ups and a new briefing. What
+  was there when the window opened, or while notifications were off, is not news.
+- **Turbo:** `build` is only `cargo check`. There is no `dev` script, so `pnpm dev` does not open it.
 
 ## MCP server
 
