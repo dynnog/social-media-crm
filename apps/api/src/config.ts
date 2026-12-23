@@ -2,13 +2,15 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   ADAPTER_MODES,
+  AI_PROVIDER_NAMES,
   createTokenVault,
   type OAuthClientConfig,
   type OAuthProviderName,
   type TokenVault,
 } from '@social-crm/core';
 import { z } from 'zod';
-import { DEFAULT_X_READ_LIMITS } from './index.js';
+import { DEFAULT_BRIEFING_SCHEDULE, DEFAULT_X_READ_LIMITS } from './index.js';
+import type { BriefingSchedule } from './services/briefing.service.js';
 import type { ReadLimits } from './services/sync.service.js';
 
 const repoRoot = fileURLToPath(new URL('../../..', import.meta.url));
@@ -36,6 +38,17 @@ const originSchema = z
   .pipe(webUrl)
   .transform((url) => new URL(url).origin);
 
+const LOCAL_TIME_ZONE = 'local';
+
+function isTimeZone(name: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: name });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const envSchema = z.object({
   DATABASE_URL: optional,
   USE_PGLITE: optional,
@@ -57,6 +70,28 @@ const envSchema = z.object({
   X_REDIRECT_URI: optional.pipe(webUrl.optional()),
   X_MAX_READS_PER_SYNC: countSchema(DEFAULT_X_READ_LIMITS.perSync),
   X_MAX_READS_PER_DAY: countSchema(DEFAULT_X_READ_LIMITS.perDay),
+  AI_PROVIDER: optional.pipe(z.enum(AI_PROVIDER_NAMES).default('mock')),
+  ANTHROPIC_API_KEY: optional,
+  ANTHROPIC_MODEL: optional.pipe(z.string().default('claude-haiku-5-5')),
+  ANTHROPIC_MAX_TOKENS: optional
+    .transform((value) => Number(value ?? 4_096))
+    .pipe(z.int('must be a whole number').min(256).max(64_000)),
+  BRIEFING_SCHEDULE_ENABLED: optional
+    .pipe(z.enum(['true', 'false']).default('false'))
+    .transform((value) => value === 'true'),
+  BRIEFING_SCHEDULE_HOUR: optional
+    .transform((value) => Number(value ?? DEFAULT_BRIEFING_SCHEDULE.hour))
+    .pipe(z.int('must be a whole number').min(0).max(23)),
+  BRIEFING_TIMEZONE: optional
+    .pipe(
+      z
+        .string()
+        .refine((name) => name === LOCAL_TIME_ZONE || isTimeZone(name), {
+          error: 'must be "local" or a time zone such as Europe/Berlin',
+        })
+        .default(LOCAL_TIME_ZONE),
+    )
+    .transform((name) => (name === LOCAL_TIME_ZONE ? undefined : name)),
 });
 type Env = z.output<typeof envSchema>;
 
@@ -74,12 +109,38 @@ export type PlatformConfig =
       oauth: Partial<Record<OAuthProviderName, OAuthClientConfig>>;
     };
 
+/** `isConfigured` says whether there is an API key, used or not. */
+export type AiConfig = { isConfigured: boolean } & (
+  | { provider: 'mock' }
+  | { provider: 'anthropic'; apiKey: string; model: string; maxTokens: number }
+);
+
 export interface Config {
   port: number;
   allowedOrigins: string[];
   database: { kind: 'postgres'; url: string } | { kind: 'pglite'; dataDir: string };
   platforms: PlatformConfig;
   xReadLimits: ReadLimits;
+  ai: AiConfig;
+  briefingSchedule: BriefingSchedule;
+}
+
+/** A key alone is not enough to use it, because it may be set for other programs. */
+function readAi(env: Env): AiConfig {
+  const apiKey = env.ANTHROPIC_API_KEY;
+  if (env.AI_PROVIDER === 'mock') return { provider: 'mock', isConfigured: apiKey !== undefined };
+  if (!apiKey) {
+    throw new ConfigError(
+      'AI_PROVIDER=anthropic needs ANTHROPIC_API_KEY. Remove AI_PROVIDER to use the free mock instead.',
+    );
+  }
+  return {
+    provider: 'anthropic',
+    isConfigured: true,
+    apiKey,
+    model: env.ANTHROPIC_MODEL,
+    maxTokens: env.ANTHROPIC_MAX_TOKENS,
+  };
 }
 
 function readPlatforms(env: Env): PlatformConfig {
@@ -147,5 +208,11 @@ export function readConfig(env: Record<string, string | undefined>): Config {
         : { kind: 'postgres', url: parsed.DATABASE_URL },
     platforms: readPlatforms(parsed),
     xReadLimits: { perSync: parsed.X_MAX_READS_PER_SYNC, perDay: parsed.X_MAX_READS_PER_DAY },
+    ai: readAi(parsed),
+    briefingSchedule: {
+      enabled: parsed.BRIEFING_SCHEDULE_ENABLED,
+      hour: parsed.BRIEFING_SCHEDULE_HOUR,
+      timeZone: parsed.BRIEFING_TIMEZONE,
+    },
   };
 }

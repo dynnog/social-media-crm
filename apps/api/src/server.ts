@@ -8,6 +8,7 @@ import {
   platformSchema,
   recordInteractionInputSchema,
   replyInputSchema,
+  repurposeFieldsSchema,
   syncInputSchema,
   updateContactInputSchema,
   type ApiErrorBody,
@@ -70,6 +71,8 @@ const interactionBodySchema = recordInteractionInputSchema.omit({ userId: true, 
 const commentsQuerySchema = z.object(pageQuery);
 const postParamsSchema = z.object({ postId: z.string() });
 const replyBodySchema = replyInputSchema.omit({ userId: true, postId: true });
+const briefingsQuerySchema = z.object(pageQuery);
+const repurposeBodySchema = repurposeFieldsSchema.omit({ userId: true });
 const syncBodySchema = syncInputSchema.omit({ userId: true });
 const oauthParamsSchema = z.object({ platform: z.enum(OAUTH_PROVIDERS) });
 const callbackQuerySchema = z.object({ code: z.string().optional(), state: z.string().optional() });
@@ -221,6 +224,29 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
 
   app.post('/api/contacts/:contactId/follow-up/complete', (request) =>
     services.crm.completeFollowUp({ ...parseInput(contactParamsSchema, request.params), userId }),
+  );
+
+  app.get('/api/briefings', (request) =>
+    services.briefings.listBriefings({
+      ...parseInput(briefingsQuerySchema, request.query),
+      userId,
+    }),
+  );
+
+  // Wrapped, because there may be none yet and an empty body is not JSON.
+  app.get('/api/briefings/latest', async () => ({
+    briefing: await services.briefings.getLatestBriefing({ userId }),
+  }));
+
+  app.post('/api/briefings/generate', async (_request, reply) =>
+    reply.status(201).send(await services.briefings.generateBriefing({ userId })),
+  );
+
+  app.post('/api/ai/repurpose', (request) =>
+    services.briefings.repurposeContent({
+      ...parseInput(repurposeBodySchema, request.body),
+      userId,
+    }),
   );
 
   app.get('/api/config/capabilities', () => services.oauth.capabilities());

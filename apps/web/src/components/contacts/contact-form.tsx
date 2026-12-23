@@ -355,7 +355,12 @@ export function ContactForm({
             id="contact-follow-up-note"
             maxLength={1_000}
             value={followUpNote}
-            onChange={(event) => setFollowUpNote(event.target.value)}
+            onChange={(event) => {
+              setFollowUpNote(event.target.value);
+              // Without a note the date is optional again, unless it is only half typed.
+              const isDateBroken = followUpInput.current?.validity.badInput;
+              if (event.target.value.trim() === '' && !isDateBroken) setFollowUpError('');
+            }}
             className={`${FIELD} mt-1`}
           />
         </fieldset>

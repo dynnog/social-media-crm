@@ -1,11 +1,16 @@
 import {
+  aiBriefingSchema,
   ConflictError,
   HandleTakenError,
   NEVER_INTERACTED,
+  PIPELINE_TRACKS,
+  stagesOf,
   UNKNOWN_HANDLE,
   WATCHLIST_TAG,
   type AccountOverview,
+  type AiBriefing,
   type ConnectedAccount,
+  type ContactFilter,
   type ContactSummary,
   type CrmContact,
   type CrmContactHandle,
@@ -30,7 +35,9 @@ import {
   gt,
   gte,
   ilike,
+  arrayOverlaps,
   inArray,
+  isNotNull,
   isNull,
   lt,
   lte,
@@ -40,9 +47,10 @@ import {
   type InferSelectModel,
   type SQL,
 } from 'drizzle-orm';
-import { alias, type PgColumn } from 'drizzle-orm/pg-core';
+import { alias, type PgColumn, type PgSelect } from 'drizzle-orm/pg-core';
 import type { CrmDatabase } from './client.js';
 import {
+  aiBriefings,
   apiUsageLedger,
   connectedAccounts,
   crmContactHandles,
@@ -113,6 +121,10 @@ function toComment(row: {
   return { ...comment, platform: row.platform, publishedAt: publishedAt.toISOString() };
 }
 
+/** Parsed, because the columns are nullable and JSON columns can hold anything. */
+const toBriefing = (row: InferSelectModel<typeof aiBriefings>): AiBriefing =>
+  aiBriefingSchema.parse({ ...row, createdAt: row.createdAt.toISOString() });
+
 /** Drizzle wraps driver errors, so look for Postgres's unique_violation down the cause chain. */
 function isUniqueViolation(error: unknown): boolean {
   for (let current = error; current instanceof Error; current = current.cause) {
@@ -181,6 +193,7 @@ export function createRepositories(db: CrmDatabase): Repositories {
     // Not a handle, so it must not match a contact who happens to be called that.
     handles.delete(UNKNOWN_HANDLE);
     if (handles.size === 0) return () => null;
+    const platforms = new Set(items.map((item) => item.platform));
     const keyOf = (platform: string, handle: string) => `${platform}:${handle}`;
     const rows = await db
       .select({
@@ -199,6 +212,7 @@ export function createRepositories(db: CrmDatabase): Repositories {
       .where(
         and(
           eq(crmContactHandles.userId, userId),
+          inArray(crmContactHandles.platform, [...platforms]),
           inArray(crmContactHandles.handle, [...handles]),
         ),
       );
@@ -299,6 +313,13 @@ export function createRepositories(db: CrmDatabase): Repositories {
     }));
   }
 
+  const selectPost = (userId: string, postId: string) =>
+    db
+      .select(getTableColumns(unifiedPosts))
+      .from(unifiedPosts)
+      .innerJoin(connectedAccounts, eq(connectedAccounts.id, unifiedPosts.connectedAccountId))
+      .where(and(eq(unifiedPosts.id, postId), eq(connectedAccounts.userId, userId)));
+
   /** Matches posts by one of the contact's handles. */
   const isAuthor = (userId: string, contactId: string) =>
     exists(
@@ -325,6 +346,45 @@ export function createRepositories(db: CrmDatabase): Repositories {
       filter.feedSourceTypes && inArray(unifiedPosts.feedSourceType, filter.feedSourceTypes),
       filter.contactId ? isAuthor(filter.userId, filter.contactId) : undefined,
     );
+
+  const matchesContact = ({ userId, search, tag, anyTag, staleSince, ...filter }: ContactFilter) => {
+    const term = search && containing(search);
+    const handleTerm = search && containing(search.replace(/^@/, ''));
+    return and(
+      eq(crmContacts.userId, userId),
+      term && handleTerm
+        ? or(
+            ilike(crmContacts.displayName, term),
+            ilike(crmContacts.notes, term),
+            exists(
+              db
+                .select({ id: crmContactHandles.id })
+                .from(crmContactHandles)
+                .where(
+                  and(
+                    eq(crmContactHandles.contactId, crmContacts.id),
+                    ilike(crmContactHandles.handle, handleTerm),
+                  ),
+                ),
+            ),
+          )
+        : undefined,
+      tag ? hasTag(tag) : undefined,
+      anyTag && arrayOverlaps(crmContacts.tags, [...anyTag]),
+      filter.pipelineTrack && eq(crmContacts.pipelineTrack, filter.pipelineTrack),
+      filter.pipelineStage && eq(crmContacts.pipelineStage, filter.pipelineStage),
+      filter.inPipeline ? isNotNull(crmContacts.pipelineTrack) : undefined,
+      filter.followUpBy
+        ? lte(crmContacts.nextFollowUpAt, new Date(filter.followUpBy))
+        : undefined,
+      staleSince
+        ? or(
+            isNull(crmContacts.lastInteractionAt),
+            lt(crmContacts.lastInteractionAt, new Date(staleSince)),
+          )
+        : undefined,
+    );
+  };
 
   const isContact = (userId: string, contactId: string) =>
     and(eq(crmContacts.id, contactId), eq(crmContacts.userId, userId));
@@ -462,12 +522,13 @@ export function createRepositories(db: CrmDatabase): Repositories {
 
     posts: {
       async find(userId, postId) {
-        const [row] = await db
-          .select(getTableColumns(unifiedPosts))
-          .from(unifiedPosts)
-          .innerJoin(connectedAccounts, eq(connectedAccounts.id, unifiedPosts.connectedAccountId))
-          .where(and(eq(unifiedPosts.id, postId), eq(connectedAccounts.userId, userId)));
+        const [row] = await selectPost(userId, postId);
         return row ? toPost(row) : null;
+      },
+
+      async findFeedPost(userId, postId) {
+        const [post] = await toFeedPosts(userId, await selectPost(userId, postId));
+        return post ?? null;
       },
 
       async listFeed(query) {
@@ -501,6 +562,40 @@ export function createRepositories(db: CrmDatabase): Repositories {
       },
 
       countUnanswered,
+
+      async listUnanswered(userId, limit) {
+        const from = <T extends PgSelect>(query: T) =>
+          query
+            .innerJoin(unifiedPosts, eq(unifiedPosts.id, incoming.postId))
+            .innerJoin(connectedAccounts, eq(connectedAccounts.id, unifiedPosts.connectedAccountId))
+            .where(and(eq(connectedAccounts.userId, userId), isUnanswered));
+        const [[counted], rows] = await Promise.all([
+          from(db.select({ total: count() }).from(incoming).$dynamic()),
+          from(
+            db
+              .select({ comment: getTableColumns(incoming), post: getTableColumns(unifiedPosts) })
+              .from(incoming)
+              .$dynamic(),
+          )
+            .orderBy(desc(incoming.publishedAt), desc(incoming.id))
+            .limit(limit),
+        ]);
+        const items = rows.map(({ comment, post }) => ({
+          comment: toComment({ comment, platform: post.platform }),
+          post: toPost(post),
+        }));
+        const contactOf = await findAuthors(
+          userId,
+          items.map(({ comment }) => comment),
+        );
+        return {
+          total: counted?.total ?? 0,
+          newest: items.map(({ comment, post }) => ({
+            comment: { ...comment, contact: contactOf(comment) },
+            post,
+          })),
+        };
+      },
 
       async markTriaged(userId, postId) {
         const rows = await db
@@ -720,13 +815,11 @@ export function createRepositories(db: CrmDatabase): Repositories {
 
       findByHandle,
 
-      async list({ userId, after, limit, search, tag, staleSince, ...query }) {
-        const term = search && containing(search);
-        const handleTerm = search && containing(search.replace(/^@/, ''));
+      async list({ after, limit, ...filter }) {
         const lastInteraction = sql`coalesce(${crmContacts.lastInteractionAt}, ${NEVER_INTERACTED}::timestamptz)`;
-        const longestWaiting = query.followUpBy
+        const longestWaiting = filter.followUpBy
           ? crmContacts.nextFollowUpAt
-          : staleSince && lastInteraction;
+          : filter.staleSince && lastInteraction;
         const [position, order] = longestWaiting
           ? [
               beyond({ timestamp: longestWaiting, id: crmContacts.id }, after, 'asc'),
@@ -739,44 +832,30 @@ export function createRepositories(db: CrmDatabase): Repositories {
         const rows = await db
           .select()
           .from(crmContacts)
-          .where(
-            and(
-              eq(crmContacts.userId, userId),
-              term && handleTerm
-                ? or(
-                    ilike(crmContacts.displayName, term),
-                    ilike(crmContacts.notes, term),
-                    exists(
-                      db
-                        .select({ id: crmContactHandles.id })
-                        .from(crmContactHandles)
-                        .where(
-                          and(
-                            eq(crmContactHandles.contactId, crmContacts.id),
-                            ilike(crmContactHandles.handle, handleTerm),
-                          ),
-                        ),
-                    ),
-                  )
-                : undefined,
-              tag ? hasTag(tag) : undefined,
-              query.pipelineTrack && eq(crmContacts.pipelineTrack, query.pipelineTrack),
-              query.pipelineStage && eq(crmContacts.pipelineStage, query.pipelineStage),
-              query.followUpBy
-                ? lte(crmContacts.nextFollowUpAt, new Date(query.followUpBy))
-                : undefined,
-              staleSince
-                ? or(
-                    isNull(crmContacts.lastInteractionAt),
-                    lt(crmContacts.lastInteractionAt, new Date(staleSince)),
-                  )
-                : undefined,
-              position,
-            ),
-          )
+          .where(and(matchesContact(filter), position))
           .orderBy(...order)
           .limit(limit);
         return withHandles(rows);
+      },
+
+      count: (filter) => db.$count(crmContacts, matchesContact(filter)),
+
+      async countByStage(userId) {
+        const rows = await db
+          .select({
+            track: crmContacts.pipelineTrack,
+            stage: crmContacts.pipelineStage,
+            total: count(),
+          })
+          .from(crmContacts)
+          .where(and(eq(crmContacts.userId, userId), isNotNull(crmContacts.pipelineTrack)))
+          .groupBy(crmContacts.pipelineTrack, crmContacts.pipelineStage);
+        return PIPELINE_TRACKS.flatMap((track) =>
+          stagesOf(track).flatMap((stage) => {
+            const row = rows.find((item) => item.track === track && item.stage === stage);
+            return row ? [{ track, stage, count: row.total }] : [];
+          }),
+        );
       },
 
       async listTags(userId) {
@@ -801,6 +880,52 @@ export function createRepositories(db: CrmDatabase): Repositories {
           )
           .orderBy(asc(crmContactHandles.handle));
         return rows.map((row) => row.handle);
+      },
+    },
+
+    briefings: {
+      async save(briefing) {
+        const at = new Date(briefing.createdAt);
+        const [row] = await db
+          .insert(aiBriefings)
+          .values({
+            ...briefing,
+            summary: briefing.content.summary,
+            periodStart: at,
+            periodEnd: at,
+            createdAt: at,
+          })
+          .onConflictDoNothing()
+          .returning();
+        return row ? toBriefing(row) : null;
+      },
+
+      async hasScheduled(userId, briefingDate) {
+        const found = await db.$count(
+          aiBriefings,
+          and(
+            eq(aiBriefings.userId, userId),
+            eq(aiBriefings.briefingDate, briefingDate),
+            eq(aiBriefings.kind, 'scheduled_morning'),
+          ),
+        );
+        return found > 0;
+      },
+
+      async list({ userId, after, limit }) {
+        const rows = await db
+          .select()
+          .from(aiBriefings)
+          .where(
+            and(
+              eq(aiBriefings.userId, userId),
+              isNotNull(aiBriefings.content),
+              beyond({ timestamp: aiBriefings.createdAt, id: aiBriefings.id }, after, 'desc'),
+            ),
+          )
+          .orderBy(desc(aiBriefings.createdAt), desc(aiBriefings.id))
+          .limit(limit);
+        return rows.map(toBriefing);
       },
     },
 

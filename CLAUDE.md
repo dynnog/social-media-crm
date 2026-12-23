@@ -1,7 +1,7 @@
 # Social Media CRM
 
 A cross-platform CRM for creators: one feed, one reply box and one contact list across
-their social accounts, with AI briefings and an MCP server planned. Personal use first.
+their social accounts, with AI briefings. An MCP server is planned. Personal use first.
 
 ## Non-negotiable rules
 
@@ -21,10 +21,10 @@ their social accounts, with AI briefings and an MCP server planned. Personal use
 
 | Path | Contents | May import |
 | --- | --- | --- |
-| `packages/core` | Domain types, Zod schemas, errors, reply policy, pipelines, token vault, OAuth logins, `PlatformAdapter`, repository ports, mock and live adapters. Runs anywhere: web APIs such as `fetch` and `crypto.subtle` only, no Node APIs. | nothing internal |
+| `packages/core` | Domain types, Zod schemas, errors, reply policy, pipelines, AI providers, token vault, OAuth logins, `PlatformAdapter`, repository ports, mock and live adapters. Runs anywhere: web APIs such as `fetch` and `crypto.subtle` only, no Node APIs. | nothing internal |
 | `packages/db` | Drizzle schema, migrations, Postgres and PGlite clients, repository implementations, seed | `core` |
-| `apps/api` | Business logic in `src/services`; `src/runtime.ts` builds the services from the config; Fastify server in `src/server.ts`; local entry point `src/dev.ts` | `core` (`db` only in `dev.ts` and tests) |
-| `apps/web` | Next.js app: feed (`/`) with comments, accounts and sync, and contacts (`/contacts`) as a list or a pipeline board. Talks to `apps/api` over HTTP. | `core` |
+| `apps/api` | Business logic in `src/services`; `src/runtime.ts` builds the services from the config; Fastify server in `src/server.ts`; local entry point `src/dev.ts`, which also starts `src/scheduler.ts` | `core` (`db` only in `dev.ts` and tests) |
+| `apps/web` | Next.js app: feed (`/`) with comments, accounts and sync, contacts (`/contacts`) as a list or a pipeline board, and AI briefings and drafts (`/briefings`). Talks to `apps/api` over HTTP. | `core` |
 
 Planned, not started: `apps/desktop` (Tauri), `apps/mobile` (Expo), `apps/mcp`. Clients use the
 HTTP API or call `createRuntime()` from `apps/api`; none reimplement its logic.
@@ -108,6 +108,32 @@ every other filter. Each feed page has `needsReplyCount`, the total under the ot
   look, and it must not stay hidden. Both use the database's clock.
 - **`GET /api/posts/:postId/comments`** names the contact behind each comment, and has the thread's
   `unansweredCount`.
+
+## AI briefings and drafts
+
+| Route | Does |
+| --- | --- |
+| `POST /api/briefings/generate` | Writes and stores a briefing now (201). 409 while one is being written. |
+| `GET /api/briefings` | Newest first, with `limit` and `cursor` |
+| `GET /api/briefings/latest` | `{ "briefing": ... }`, or `null` in it if there is none |
+| `POST /api/ai/repurpose` | Drafts for other platforms, from `sourcePostId` or from `title`, `contentOrTranscript` and `sourcePlatform`. Not stored. |
+
+- **Draft only.** `BriefingService` gets no adapters, so it cannot publish or read from a platform.
+  Keep it that way. Every briefing test checks that no adapter was called.
+- **`AiProvider`** (`packages/core/src/ai/provider.ts`) only turns data into text. To add one,
+  implement it, add its name to `AI_PROVIDER_NAMES`, and choose it in `config.ts` and `runtime.ts`.
+- **`AI_PROVIDER`** is `mock` unless set to `anthropic`, even if there is a key. `anthropic` refuses
+  to start without `ANTHROPIC_API_KEY`.
+- **Facts and words are apart.** `briefing-context.ts` collects the facts (`context`) from the
+  database, and the provider writes the `content` about them. Each note names its item by `ref`, and
+  `groundBriefing()` drops notes about anything else. Links and numbers in the UI come from
+  `context`. Lengths of drafts are counted by `finishDraft()`, never by the model.
+- **Untrusted text** goes into a prompt only through `wrapUntrusted()`, which escapes it so that it
+  cannot close its tag. Answers are checked with Zod. Send no ids, private notes or tokens.
+- **Failures** are `AiProviderError`s. Never retry automatically: each attempt can cost money.
+- **Morning briefing:** `generateScheduledBriefing()` decides whether one is due, and a unique index
+  allows one for each user and day. The scheduler only calls it every minute, and only from `dev.ts`.
+- **Stored briefings** are parsed when read, so new fields in their schemas must be optional.
 
 ## Contacts
 

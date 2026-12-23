@@ -13,6 +13,9 @@ const expiredX = makeAccount('x', 'xmain', { status: 'expired' });
 const accounts = [instagram, expiredX];
 const live: Capabilities = {
   adapterMode: 'live',
+  aiProvider: 'mock',
+  aiConfigured: false,
+  briefingScheduleEnabled: false,
   oauthEnabled: { meta: true, threads: false, x: true },
 };
 

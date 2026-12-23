@@ -41,10 +41,10 @@ beforeEach(() => {
   );
 });
 
-function renderScreen(contactId: string | null = null) {
+function renderScreen(contactId: string | null = null, needsReply: true | null = null) {
   render(
     <Providers>
-      <FeedScreen contactId={contactId} />
+      <FeedScreen contactId={contactId} needsReply={needsReply} />
     </Providers>,
   );
   return userEvent.setup();
@@ -120,6 +120,15 @@ describe('feed', () => {
     await user.click(screen.getByRole('button', { name: 'Reset filters' }));
     await waitFor(() => expect(bodies()).toHaveLength(posts.length));
   });
+});
+
+it('offers to repurpose own posts only', async () => {
+  installFakeApi({ accounts, posts });
+  renderScreen();
+  await waitForFeed();
+  expect(
+    screen.getAllByRole('link', { name: 'Repurpose' }).map((link) => link.getAttribute('href')),
+  ).toEqual([`/briefings?repurpose=${instagramOwned.id}`]);
 });
 
 describe('endless scroll', () => {
@@ -599,6 +608,17 @@ describe('needs reply', () => {
     expect(toggle()).toHaveAttribute('aria-pressed', 'false');
     await user.click(toggle());
     await waitFor(() => expect(bodies()).toEqual(['Body of ig_owned', 'Body of st_mention']));
+  });
+
+  it('opens filtered from a link, until the filter is turned off', async () => {
+    window.history.replaceState(null, '', '/?needsReply=true');
+    installFakeApi({ accounts, posts, comments });
+    const user = renderScreen(null, true);
+    await waitForFeed();
+    expect(bodies()).toEqual(['Body of ig_owned', 'Body of st_mention']);
+    await user.click(toggle());
+    await waitFor(() => expect(bodies()).toHaveLength(posts.length));
+    expect(window.location.search).toBe('');
   });
 
   it('drops a post once it is marked as handled, down to an empty list', async () => {

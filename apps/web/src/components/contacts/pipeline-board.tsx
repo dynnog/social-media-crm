@@ -114,7 +114,10 @@ export function PipelineBoard({ onOpenContact }: { onOpenContact: (contactId: st
             )}
             <div className="-mx-1 flex flex-col gap-3 p-1 sm:flex-row sm:overflow-x-auto">
               {stagesOf(track).map((stage) => {
-                const here = contacts.filter((contact) => contact.pipelineStage === stage);
+                // Checks the track too: `pitched` is a stage of two of them.
+                const here = contacts.filter(
+                  (contact) => contact.pipelineTrack === track && contact.pipelineStage === stage,
+                );
                 return (
                   <section
                     key={stage}

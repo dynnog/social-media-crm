@@ -9,7 +9,6 @@ import {
   stableId,
   startOAuthInputSchema,
   type AccountRepository,
-  type AdapterMode,
   type Capabilities,
   type CompleteOAuthInput,
   type OAuthProvider,
@@ -43,7 +42,7 @@ export interface LiveOAuth {
 }
 
 export function createOAuthService(deps: {
-  adapterMode: AdapterMode;
+  settings: Omit<Capabilities, 'oauthEnabled'>;
   accounts: AccountRepository;
   oauthStates: OAuthStateRepository;
   live: LiveOAuth | null;
@@ -61,7 +60,7 @@ export function createOAuthService(deps: {
 
   return {
     capabilities: () => ({
-      adapterMode: deps.adapterMode,
+      ...deps.settings,
       oauthEnabled: { meta: isEnabled('meta'), threads: isEnabled('threads'), x: isEnabled('x') },
     }),
 

@@ -24,6 +24,7 @@ import {
   type SeenRequest,
 } from '../../../packages/core/test/support/fake-http.js';
 import { readConfig } from '../src/config.js';
+import { DEFAULT_BRIEFING_SCHEDULE } from '../src/index.js';
 import { createRuntime } from '../src/runtime.js';
 import { buildServer } from '../src/server.js';
 import { createCredentialStore } from '../src/services/credential-store.js';
@@ -63,9 +64,12 @@ async function startApp(
         oauth: options.oauth ?? { meta: client('meta'), threads: client('threads'), x: client('x') },
       },
       xReadLimits: options.limits ?? { perSync: 1_000, perDay: 1_000 },
+      ai: { provider: 'mock', isConfigured: false },
+      briefingSchedule: DEFAULT_BRIEFING_SCHEDULE,
     },
     repositories,
     http,
+    aiHttp: http,
     now: clock,
     sleep: async () => {},
     reportError: (error) => app.log.error({ err: error }, 'Background work failed'),
@@ -142,6 +146,9 @@ describe('GET /api/config/capabilities', () => {
     const response = await app.inject('/api/config/capabilities');
     expect(response.json()).toEqual({
       adapterMode: 'live',
+      aiProvider: 'mock',
+      aiConfigured: false,
+      briefingScheduleEnabled: false,
       oauthEnabled: { meta: false, threads: false, x: true },
     });
     const start = await app.inject('/api/oauth/meta/start');

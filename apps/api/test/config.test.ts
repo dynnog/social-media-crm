@@ -126,3 +126,60 @@ describe('platform mode', () => {
     expect(() => readConfig({ ...live, X_CLIENT_SECRET: 's' })).toThrow(ConfigError);
   });
 });
+
+describe('AI and briefings', () => {
+  const KEY = 'sk-ant-hunter2';
+
+  it('uses the free mock unless Anthropic is asked for, even with a key present', () => {
+    expect(readConfig({}).ai).toEqual({ provider: 'mock', isConfigured: false });
+    expect(readConfig({ ANTHROPIC_API_KEY: KEY }).ai).toEqual({ provider: 'mock', isConfigured: true });
+  });
+
+  it('refuses Anthropic without a key', () => {
+    for (const env of [{}, { ANTHROPIC_API_KEY: ' ' }]) {
+      const attempt = () => readConfig({ AI_PROVIDER: 'anthropic', ...env });
+      expect(attempt).toThrow(ConfigError);
+      expect(attempt).toThrow(/AI_PROVIDER=anthropic needs ANTHROPIC_API_KEY/);
+    }
+  });
+
+  it('reads the model and the limit, with defaults', () => {
+    const env = { AI_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: KEY };
+    expect(readConfig(env).ai).toEqual({
+      provider: 'anthropic',
+      isConfigured: true,
+      apiKey: KEY,
+      model: 'claude-haiku-5-5',
+      maxTokens: 4_096,
+    });
+    expect(
+      readConfig({ ...env, ANTHROPIC_MODEL: 'claude-sonnet-5-6', ANTHROPIC_MAX_TOKENS: '8000' }).ai,
+    ).toMatchObject({ model: 'claude-sonnet-5-6', maxTokens: 8_000 });
+  });
+
+  it('keeps the schedule off by default, and reads it', () => {
+    expect(readConfig({}).briefingSchedule).toEqual({ enabled: false, hour: 8, timeZone: undefined });
+    expect(
+      readConfig({
+        BRIEFING_SCHEDULE_ENABLED: 'true',
+        BRIEFING_SCHEDULE_HOUR: '0',
+        BRIEFING_TIMEZONE: 'Asia/Tokyo',
+      }).briefingSchedule,
+    ).toEqual({ enabled: true, hour: 0, timeZone: 'Asia/Tokyo' });
+    expect(readConfig({ BRIEFING_TIMEZONE: 'local' }).briefingSchedule.timeZone).toBeUndefined();
+  });
+
+  it.each([
+    ['AI_PROVIDER', 'openai'],
+    ['ANTHROPIC_MAX_TOKENS', '10'],
+    ['ANTHROPIC_MAX_TOKENS', 'many'],
+    ['BRIEFING_SCHEDULE_ENABLED', 'yes'],
+    ['BRIEFING_SCHEDULE_HOUR', '24'],
+    ['BRIEFING_TIMEZONE', 'Mars/Olympus'],
+  ])('rejects %s=%s, naming the setting', (name, value) => {
+    const attempt = () => readConfig({ ANTHROPIC_API_KEY: KEY, [name]: value });
+    expect(attempt).toThrow(ConfigError);
+    expect(attempt).toThrow(name);
+    expect(attempt).not.toThrow(KEY);
+  });
+});

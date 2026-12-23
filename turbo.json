@@ -33,7 +33,12 @@
         "TOKEN_ENCRYPTION_KEY",
         "META_*",
         "THREADS_*",
-        "X_*"
+        "X_*",
+        "AI_PROVIDER",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_MODEL",
+        "ANTHROPIC_MAX_TOKENS",
+        "BRIEFING_*"
       ]
     }
   }

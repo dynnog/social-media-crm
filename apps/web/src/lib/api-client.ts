@@ -1,6 +1,8 @@
 import {
   accountOverviewSchema,
+  aiBriefingSchema,
   apiErrorSchema,
+  briefingPageSchema,
   capabilitiesSchema,
   commentThreadSchema,
   contactDetailSchema,
@@ -8,9 +10,11 @@ import {
   crmContactSchema,
   feedPageSchema,
   feedPostSchema,
+  repurposeResultSchema,
   syncReportSchema,
   unifiedCommentSchema,
   type AccountOverview,
+  type AiBriefing,
   type Capabilities,
   type CommentThread,
   type ContactDetail,
@@ -21,9 +25,12 @@ import {
   type FeedPost,
   type FeedSourceType,
   type OAuthProviderName,
+  type Page,
   type PipelineStage,
   type PipelineTrack,
   type Platform,
+  type RepurposeInput,
+  type RepurposeResult,
   type SyncReport,
   type UnifiedComment,
 } from '@social-crm/core';
@@ -35,7 +42,9 @@ const TIMEOUT_MS = 15_000;
 const REPLY_TIMEOUT_MS = 90_000;
 /** A first sync can make dozens of requests. */
 const SYNC_TIMEOUT_MS = 300_000;
-const FEED_PAGE_SIZE = 10;
+/** The API itself gives up on the AI provider after two minutes. */
+const AI_TIMEOUT_MS = 150_000;
+const BRIEFINGS_PAGE_SIZE = 10;
 const COMMENTS_PAGE_SIZE = 100;
 
 export class ApiError extends Error {
@@ -198,11 +207,12 @@ export async function fetchAccounts(signal?: AbortSignal): Promise<AccountOvervi
 }
 
 export function fetchFeed(
-  filters: FeedFilters,
+  filters: Partial<FeedFilters>,
+  limit: number,
   cursor: string | null,
   signal?: AbortSignal,
 ): Promise<FeedPage> {
-  const search = query({ ...filters, cursor, limit: FEED_PAGE_SIZE });
+  const search = query({ ...filters, cursor, limit });
   return request(`/api/feed?${search}`, feedPageSchema, { signal });
 }
 
@@ -236,3 +246,20 @@ export function sendReply(
     REPLY_TIMEOUT_MS,
   );
 }
+
+export function fetchBriefings(
+  cursor: string | null,
+  signal?: AbortSignal,
+): Promise<Page<AiBriefing>> {
+  const search = query({ cursor, limit: BRIEFINGS_PAGE_SIZE });
+  return request(`/api/briefings?${search}`, briefingPageSchema, { signal });
+}
+
+export const generateBriefing = (): Promise<AiBriefing> =>
+  request('/api/briefings/generate', aiBriefingSchema, jsonRequest('POST', {}), AI_TIMEOUT_MS);
+
+/** Suggests drafts. Nothing is published or stored. */
+export const repurposeContent = (
+  input: Omit<RepurposeInput, 'userId'>,
+): Promise<RepurposeResult> =>
+  request('/api/ai/repurpose', repurposeResultSchema, jsonRequest('POST', input), AI_TIMEOUT_MS);

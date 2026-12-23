@@ -8,6 +8,14 @@ export * from './pagination.js';
 export * from './adapter.js';
 export * from './repositories.js';
 export * from './redact.js';
+export * from './ai/briefing.js';
+export * from './ai/repurpose.js';
+export * from './ai/provider.js';
+export { MockAiProvider } from './ai/mock-ai.provider.js';
+export {
+  AnthropicAiProvider,
+  type AnthropicAiProviderOptions,
+} from './ai/anthropic-ai.provider.js';
 export * from './crypto/token-vault.js';
 export * from './oauth/providers.js';
 export * from './oauth/shared.js';

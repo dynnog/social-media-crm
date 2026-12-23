@@ -1,5 +1,6 @@
 import {
   AdapterError,
+  AiProviderError,
   AuthExpiredError,
   ConflictError,
   DomainError,
@@ -38,6 +39,10 @@ function statusOf(error: DomainError): number {
   if (error instanceof ReplyNotSupportedError) return 422;
   if (error instanceof RateLimitError) return 429;
   if (error instanceof ReadBudgetExceededError || error instanceof SpendLimitError) return 429;
+  if (error instanceof AiProviderError) {
+    if (error.code === 'AI_RATE_LIMITED' || error.code === 'AI_SPEND_LIMIT') return 429;
+    return error.code === 'AI_UNAVAILABLE' ? 503 : 502;
+  }
   // The platform is the one that failed, not this server.
   if (error instanceof AdapterError || error instanceof OAuthFailedError) return 502;
   return 500;
@@ -64,9 +69,13 @@ export function toHttpFailure(error: unknown): HttpFailure {
       const { handle, contact } = error;
       body.error.conflict = { ...handle, contactId: contact.id, contactName: contact.displayName };
     }
-    if (error instanceof RateLimitError && error.retryAfterMs !== null) {
+    if (
+      (error instanceof RateLimitError || error instanceof AiProviderError) &&
+      error.retryAfterMs !== null &&
+      error.retryAfterMs > 0
+    ) {
       const seconds = Math.ceil(error.retryAfterMs / 1000);
-      return { status: 429, body, headers: { 'retry-after': String(seconds) } };
+      return { status: statusOf(error), body, headers: { 'retry-after': String(seconds) } };
     }
     return { status: statusOf(error), body };
   }

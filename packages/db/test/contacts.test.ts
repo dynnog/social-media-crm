@@ -327,12 +327,12 @@ it('upgrades a Task 3 database without losing anything', async () => {
   }
 });
 
-it('only adds nullable columns and indexes in the pipelines migration', () => {
-  const file = readFileSync(join(migrationsFolder, '0003_crm_pipelines.sql'), 'utf8');
+it.each(['0003_crm_pipelines', '0004_ai_briefings'])('only adds nullable columns and indexes in %s', (tag) => {
+  const file = readFileSync(join(migrationsFolder, `${tag}.sql`), 'utf8');
   const statements = file.split('--> statement-breakpoint').map((statement) => statement.trim());
   expect(statements.length).toBeGreaterThan(0);
   for (const statement of statements) {
-    expect(statement).toMatch(/^(ALTER TABLE "\w+" ADD COLUMN|CREATE INDEX) /);
+    expect(statement).toMatch(/^(ALTER TABLE "\w+" ADD COLUMN|CREATE (UNIQUE )?INDEX) /);
     expect(statement).not.toMatch(/NOT NULL|DEFAULT/);
   }
 });

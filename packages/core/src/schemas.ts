@@ -3,13 +3,13 @@ import { OAUTH_PROVIDERS } from './oauth/providers.js';
 import {
   ACCOUNT_STATUSES,
   ADAPTER_MODES,
+  AI_PROVIDER_NAMES,
   FEED_SOURCE_TYPES,
   MEDIA_TYPES,
   PLATFORMS,
   REPLY_CAPABILITIES,
   SYNC_STATUSES,
   type AccountOverview,
-  type AiBriefing,
   type Capabilities,
   type CommentThread,
   type ConnectedAccount,
@@ -175,22 +175,6 @@ export const metricSnapshotSchema = z.object({
   followers: count,
 }) satisfies z.ZodType<MetricSnapshot>;
 
-export const aiBriefingSchema = z
-  .object({
-    id,
-    userId: id,
-    periodStart: isoTimestampSchema,
-    periodEnd: isoTimestampSchema,
-    summary: nonEmpty,
-    highlights: z.array(z.object({ text: nonEmpty, postId: id.nullable() })),
-    model: nonEmpty,
-    createdAt: isoTimestampSchema,
-  })
-  .refine((briefing) => briefing.periodStart <= briefing.periodEnd, {
-    path: ['periodEnd'],
-    message: 'periodEnd must not be before periodStart',
-  }) satisfies z.ZodType<AiBriefing>;
-
 // --- Service results, so clients can check what they receive. ---
 
 const nextCursor = z.string().nullable();
@@ -242,6 +226,9 @@ export const syncReportSchema = z.object({
 
 export const capabilitiesSchema = z.object({
   adapterMode: z.enum(ADAPTER_MODES),
+  aiProvider: z.enum(AI_PROVIDER_NAMES),
+  aiConfigured: z.boolean(),
+  briefingScheduleEnabled: z.boolean(),
   oauthEnabled: z.object({ meta: z.boolean(), threads: z.boolean(), x: z.boolean() }),
 }) satisfies z.ZodType<Capabilities>;
 

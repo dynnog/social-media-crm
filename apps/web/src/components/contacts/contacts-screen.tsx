@@ -10,7 +10,7 @@ import { ContactCard } from './contact-card';
 import { ContactDrawer, NewContactDrawer } from './contact-drawer';
 import { PipelineBoard } from './pipeline-board';
 
-const FOLLOW_UP_DAYS = 14;
+const OUT_OF_TOUCH_DAYS = 14;
 const SEARCH_DELAY_MS = 250;
 const NO_FILTERS: ContactFilters = {
   search: '',
@@ -76,10 +76,10 @@ function ContactFilterBar({
         <Pill
           active={filters.staleDays !== null}
           onClick={() =>
-            onChange({ ...filters, staleDays: filters.staleDays === null ? FOLLOW_UP_DAYS : null })
+            onChange({ ...filters, staleDays: filters.staleDays === null ? OUT_OF_TOUCH_DAYS : null })
           }
         >
-          Needs follow-up
+          Out of touch
         </Pill>
         {filters.staleDays !== null && (
           <p className="text-sm text-muted">

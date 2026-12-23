@@ -85,7 +85,7 @@ describe('contact list', () => {
     expect(screen.getByLabelText('Search contacts')).toHaveValue('');
   });
 
-  it('filters by tag, including custom ones, and by follow-up', async () => {
+  it('filters by tag, including custom ones, and by who is out of touch', async () => {
     const api = installFakeApi({ accounts, posts, contacts });
     const user = renderScreen();
     await waitForNames(everyone);
@@ -96,7 +96,8 @@ describe('contact list', () => {
     await user.click(screen.getByRole('button', { name: 'All' }));
     await waitForNames(everyone);
 
-    await user.click(screen.getByRole('button', { name: 'Needs follow-up' }));
+    expect(screen.queryByRole('button', { name: 'Needs follow-up' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Out of touch' }));
     await waitForNames(['Northlight Studio', 'Leo']);
     expect(api.to(/contacts$/).at(-1)?.url.searchParams.get('staleDays')).toBe('14');
     expect(screen.getByText('No interaction in the last 14 days, longest first.')).toBeInTheDocument();
@@ -342,6 +343,10 @@ describe('follow-ups', () => {
       'Choose when to follow up, or remove the note.',
     );
     expect(api.requests.some(({ method }) => method === 'PATCH')).toBe(false);
+    await user.clear(form.getByLabelText('What to follow up on'));
+    expect(form.getByLabelText('Date and time')).not.toHaveAccessibleDescription();
+    expect(form.getByLabelText('Date and time')).toBeValid();
+    await user.type(form.getByLabelText('What to follow up on'), 'Call');
 
     fireEvent.change(form.getByLabelText('Date and time'), { target: { value: '2030-05-01T14:30' } });
     await user.click(form.getByRole('button', { name: 'Save changes' }));
@@ -425,6 +430,23 @@ describe('pipelines', () => {
     await waitForNames(['Buyer', 'Sponsor', 'Casual']);
   });
 
+  it('never shows a contact of one track under the same stage of another', async () => {
+    const partner = makeContact('Partner', { pipelineTrack: 'collab', pipelineStage: 'pitched' });
+    const api = installFakeApi({ accounts, posts, contacts: [sponsor, partner] });
+    const user = renderScreen();
+    await user.click(screen.getByRole('button', { name: 'Pipeline' }));
+    await user.click(screen.getByRole('button', { name: 'Brand Deal' }));
+    await waitForNames(['Sponsor']);
+    await user.click(screen.getByRole('button', { name: 'Collab / Peer' }));
+    await waitForNames(['Partner']);
+    // Even if the list itself still holds contacts of another track.
+    api.intercept(/contacts$/, () =>
+      Response.json({ items: [sponsor, partner], nextCursor: null, tags: [] }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Brand Deal' }));
+    await waitForNames(['Sponsor']);
+  });
+
   it('moves a contact to another stage and keeps the keyboard there', async () => {
     const { api, user } = await openBoard();
     await user.selectOptions(screen.getByLabelText('Move stage: Buyer'), 'Warm lead');
@@ -489,12 +511,14 @@ describe('pipelines', () => {
 it.each([
   ['/', 'Feed'],
   ['/contacts', 'Contacts'],
+  ['/briefings', 'Briefings'],
 ])('marks the current page in the navigation at %s', (pathname, current) => {
   path.current = pathname;
   render(<SiteNav />);
   expect(screen.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual([
     '/',
     '/contacts',
+    '/briefings',
   ]);
   expect(screen.getByRole('link', { current: 'page' })).toHaveTextContent(current);
 });

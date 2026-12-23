@@ -1,10 +1,12 @@
 import {
+  AnthropicAiProvider,
   createAdapterRegistry,
   createMetaOAuth,
   createThreadsOAuth,
   createXOAuth,
   LiveMetaAdapter,
   LiveXAdapter,
+  MockAiProvider,
   MockMetaAdapter,
   MockXAdapter,
   type HttpClient,
@@ -17,15 +19,29 @@ import { createCredentialStore } from './services/credential-store.js';
 
 /** Builds the services for a configuration. Used by every entry point, HTTP or not. */
 export function createRuntime(options: {
-  config: Pick<Config, 'platforms' | 'xReadLimits'>;
+  config: Pick<Config, 'platforms' | 'xReadLimits' | 'ai' | 'briefingSchedule'>;
   repositories: Repositories;
   http: HttpClient;
+  /** For the AI provider, which takes much longer to answer than the platforms. */
+  aiHttp: HttpClient;
   now?: () => Date;
   sleep?: (ms: number) => Promise<void>;
   reportError?: (error: unknown) => void;
 }): Services {
   const { config, repositories, http, now = () => new Date(), reportError } = options;
-  const common = { repositories, xReadLimits: config.xReadLimits, now, reportError };
+  const { ai } = config;
+  const common = {
+    repositories,
+    xReadLimits: config.xReadLimits,
+    ai:
+      ai.provider === 'anthropic'
+        ? new AnthropicAiProvider({ ...ai, http: options.aiHttp })
+        : new MockAiProvider(),
+    aiConfigured: ai.isConfigured,
+    briefingSchedule: config.briefingSchedule,
+    now,
+    reportError,
+  };
 
   if (config.platforms.mode === 'mock') {
     const adapters = createAdapterRegistry([

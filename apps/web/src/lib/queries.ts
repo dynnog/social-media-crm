@@ -1,9 +1,11 @@
 import type {
+  AiBriefing,
   CommentThread,
   ContactDetail,
   ContactPage,
   CrmContact,
   FeedPost,
+  Page,
   UnifiedComment,
 } from '@social-crm/core';
 import {
@@ -21,12 +23,15 @@ import {
   createContact,
   deleteContact,
   fetchAccounts,
+  fetchBriefings,
   fetchCapabilities,
   fetchComments,
   fetchContact,
   fetchContacts,
   fetchFeed,
+  generateBriefing,
   recordInteraction,
+  repurposeContent,
   sendReply,
   syncNow,
   triagePost,
@@ -58,7 +63,11 @@ const contactListKey = [CONTACTS_KEY, 'list'];
 const contactKey = (contactId: string) => [CONTACTS_KEY, 'detail', contactId];
 const COMMENTS_KEY = 'comments';
 const commentsKey = (postId: string) => [COMMENTS_KEY, postId];
+const FEED_PAGE_SIZE = 10;
 const CONTACTS_PAGE_SIZE = 25;
+/** Enough to choose a recent post from. */
+const OWN_POSTS_TO_OFFER = 50;
+const BRIEFINGS_KEY = ['briefings'];
 
 export function useCapabilities() {
   return useQuery({
@@ -89,7 +98,7 @@ export function useAccounts() {
 export function useFeed(filters: FeedFilters) {
   return useInfiniteQuery({
     queryKey: [FEED_KEY, filters],
-    queryFn: ({ pageParam, signal }) => fetchFeed(filters, pageParam, signal),
+    queryFn: ({ pageParam, signal }) => fetchFeed(filters, FEED_PAGE_SIZE, pageParam, signal),
     initialPageParam: null as string | null,
     getNextPageParam: (page) => page.nextCursor,
   });
@@ -251,4 +260,46 @@ export function useDeleteContact(contactId: string, onDeleted: () => void) {
       }
     },
   });
+}
+
+export function useBriefings() {
+  return useInfiniteQuery({
+    queryKey: BRIEFINGS_KEY,
+    queryFn: ({ pageParam, signal }) => fetchBriefings(pageParam, signal),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.nextCursor,
+  });
+}
+
+export function useGenerateBriefing(onGenerated: () => void) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: generateBriefing,
+    onSuccess(briefing) {
+      queryClient.setQueryData<InfiniteData<Page<AiBriefing>>>(BRIEFINGS_KEY, (list) => {
+        const [first, ...rest] = list?.pages ?? [];
+        return (
+          list && first && {
+            ...list,
+            pages: [{ ...first, items: [briefing, ...first.items] }, ...rest],
+          }
+        );
+      });
+      void queryClient.invalidateQueries({ queryKey: BRIEFINGS_KEY });
+      onGenerated();
+    },
+  });
+}
+
+/** The user's latest posts, to choose one to repurpose. */
+export function useOwnPosts() {
+  return useQuery({
+    queryKey: [FEED_KEY, 'own'],
+    queryFn: ({ signal }) =>
+      fetchFeed({ feedSourceType: 'owned' }, OWN_POSTS_TO_OFFER, null, signal),
+  });
+}
+
+export function useRepurpose() {
+  return useMutation({ mutationFn: repurposeContent });
 }

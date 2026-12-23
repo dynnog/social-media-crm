@@ -1,6 +1,7 @@
 import {
   PIPELINE_STAGE_LABELS,
   PIPELINE_TRACK_LABELS,
+  VIP_TAG,
   WATCHLIST_TAG,
   type CrmContact,
   type FeedSourceType,
@@ -58,8 +59,6 @@ export function formatTime(timestamp: string): string {
     ...(isThisYear ? {} : { year: 'numeric' }),
   }).format(date);
 }
-
-const VIP_TAG = 'vip';
 
 /** Offered on every contact, whether or not they are in use yet. */
 export const SUGGESTED_TAGS = [WATCHLIST_TAG, VIP_TAG];

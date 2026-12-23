@@ -1,5 +1,15 @@
-import type { AdapterRegistry, Repositories } from '@social-crm/core';
+import {
+  MockAiProvider,
+  type AdapterRegistry,
+  type AiProvider,
+  type Repositories,
+} from '@social-crm/core';
 import { createAccountService, type AccountService } from './services/account.service.js';
+import {
+  createBriefingService,
+  type BriefingSchedule,
+  type BriefingService,
+} from './services/briefing.service.js';
 import { createCommentService, type CommentService } from './services/comment.service.js';
 import { createCrmService, type CrmService } from './services/crm.service.js';
 import { createFeedService, type FeedService } from './services/feed.service.js';
@@ -10,18 +20,33 @@ import {
 } from './services/oauth.service.js';
 import { createSyncService, type ReadLimits, type SyncService } from './services/sync.service.js';
 
-export type { AccountService, CommentService, CrmService, FeedService, OAuthService, SyncService };
+export type {
+  AccountService,
+  BriefingService,
+  CommentService,
+  CrmService,
+  FeedService,
+  OAuthService,
+  SyncService,
+};
 
 export interface Services {
   accounts: AccountService;
   feed: FeedService;
   comments: CommentService;
   crm: CrmService;
+  briefings: BriefingService;
   oauth: OAuthService;
   sync: SyncService;
 }
 
 export const DEFAULT_X_READ_LIMITS: ReadLimits = { perSync: 100, perDay: 200 };
+
+export const DEFAULT_BRIEFING_SCHEDULE: BriefingSchedule = {
+  enabled: false,
+  hour: 8,
+  timeZone: undefined,
+};
 
 export interface ServiceDependencies {
   repositories: Repositories;
@@ -29,6 +54,12 @@ export interface ServiceDependencies {
   /** Present in live mode only. */
   live?: LiveOAuth;
   xReadLimits?: ReadLimits;
+  /** Writes briefings and drafts. The mock, if left out. */
+  ai?: AiProvider;
+  /** Whether there is an API key for a real provider, used or not. */
+  aiConfigured?: boolean;
+  /** When `generateScheduledBriefing` is due. Something else has to call it. */
+  briefingSchedule?: BriefingSchedule;
   now?: () => Date;
   /** Receives failures that do not stop a request, or whose details the user is not shown. */
   reportError?: ((error: unknown) => void) | undefined;
@@ -44,10 +75,13 @@ export function createServices(deps: ServiceDependencies): Services {
     repositories,
     adapters,
     live = null,
+    ai = new MockAiProvider(),
+    aiConfigured = ai.name !== 'mock',
+    briefingSchedule = DEFAULT_BRIEFING_SCHEDULE,
     now = () => new Date(),
     reportError = () => {},
   } = deps;
-  const { accounts, posts, comments, contacts, outbox, oauthStates } = repositories;
+  const { accounts, posts, comments, contacts, briefings, outbox, oauthStates } = repositories;
   return {
     accounts: createAccountService({ accounts }),
     feed: createFeedService({ posts }),
@@ -61,8 +95,22 @@ export function createServices(deps: ServiceDependencies): Services {
       reportError,
     }),
     crm: createCrmService({ contacts, posts, now }),
+    briefings: createBriefingService({
+      accounts,
+      posts,
+      contacts,
+      briefings,
+      ai,
+      schedule: briefingSchedule,
+      now,
+    }),
     oauth: createOAuthService({
-      adapterMode: live ? 'live' : 'mock',
+      settings: {
+        adapterMode: live ? 'live' : 'mock',
+        aiProvider: ai.name,
+        aiConfigured,
+        briefingScheduleEnabled: briefingSchedule.enabled,
+      },
       accounts,
       oauthStates,
       live,

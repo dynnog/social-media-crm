@@ -1,12 +1,16 @@
 import {
   createContactInputSchema,
+  finishDraft,
   HandleTakenError,
   manualReplyUrl,
+  MockAiProvider,
   movePipeline,
   NOT_IN_PIPELINE,
   replyCapabilityFor,
+  repurposeInputSchema,
   stableId,
   type AccountOverview,
+  type AiBriefing,
   type Capabilities,
   type CommentThread,
   type ConnectedAccount,
@@ -108,8 +112,39 @@ export const makeContact = (
   ...overrides,
 });
 
+export const makeBriefing = (
+  key: string,
+  overrides: Partial<AiBriefing> & { summary?: string } = {},
+): AiBriefing => {
+  const { summary = `Summary of ${key}`, ...fields } = overrides;
+  return {
+    id: stableId('post', 'briefing', key),
+    userId: USER_ID,
+    kind: 'on_demand',
+    briefingDate: '2026-01-15',
+    provider: 'mock',
+    model: 'mock',
+    content: { summary, priorityActions: [], relationshipNudges: [], performanceHighlights: [] },
+    context: {
+      lastSyncedAt: null,
+      accountCount: 0,
+      unanswered: { commentCount: 0, postCount: 0, comments: [] },
+      followUps: { dueCount: 0, due: [] },
+      stalled: [],
+      outOfTouch: [],
+      pipeline: [],
+      performance: [],
+    },
+    createdAt: '2026-01-15T12:00:00.000Z',
+    ...fields,
+  };
+};
+
 const MOCK_CAPABILITIES: Capabilities = {
   adapterMode: 'mock',
+  aiProvider: 'mock',
+  aiConfigured: false,
+  briefingScheduleEnabled: false,
   oauthEnabled: { meta: false, threads: false, x: false },
 };
 
@@ -138,10 +173,13 @@ export function installFakeApi(data: {
   posts: FeedPost[];
   comments?: UnifiedComment[];
   contacts?: CrmContact[];
+  /** Newest first. */
+  briefings?: AiBriefing[];
   capabilities?: Capabilities;
 }) {
   const comments = [...(data.comments ?? [])];
   let contacts = [...(data.contacts ?? [])];
+  let briefings = [...(data.briefings ?? [])];
   const requests: { method: string; url: URL; body: unknown; headers: Headers }[] = [];
   const overrides: { path: RegExp; handler: Handler }[] = [];
 
@@ -258,7 +296,40 @@ export function installFakeApi(data: {
     return Response.json({ ...contact, recentPosts } satisfies ContactDetail);
   };
 
-  const respond = (url: URL, method: string, body: unknown): Response => {
+  const respond = async (url: URL, method: string, body: unknown): Promise<Response> => {
+    if (url.pathname === '/api/briefings') {
+      const start = Number(url.searchParams.get('cursor') ?? 0);
+      const end = start + Number(url.searchParams.get('limit'));
+      return Response.json({
+        items: briefings.slice(start, end),
+        nextCursor: end < briefings.length ? String(end) : null,
+      });
+    }
+    if (url.pathname === '/api/briefings/generate') {
+      const briefing = makeBriefing(`generated ${briefings.length}`, {
+        createdAt: new Date().toISOString(),
+      });
+      briefings = [briefing, ...briefings];
+      return Response.json(briefing, { status: 201 });
+    }
+    if (url.pathname === '/api/ai/repurpose') {
+      const input = repurposeInputSchema.parse({ ...(body as object), userId: USER_ID });
+      const post = data.posts.find(({ id }) => id === input.sourcePostId);
+      const drafts = await new MockAiProvider().generateRepurposeDrafts({
+        source: {
+          platform: input.sourcePlatform ?? 'other',
+          title: input.title ?? null,
+          text: input.contentOrTranscript ?? post?.body ?? '',
+          url: input.sourceUrl ?? null,
+          metrics: null,
+        },
+        targetPlatforms: input.targetPlatforms,
+        tone: null,
+        notes: null,
+        callToAction: input.callToAction ?? null,
+      });
+      return Response.json({ drafts: drafts.map(finishDraft) });
+    }
     if (url.pathname.startsWith('/api/contacts')) {
       const [contactId, resource] = url.pathname.split('/').slice(3);
       try {

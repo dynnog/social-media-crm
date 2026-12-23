@@ -6,6 +6,7 @@ import { usePathname } from 'next/navigation';
 const PAGES = [
   { href: '/', label: 'Feed' },
   { href: '/contacts', label: 'Contacts' },
+  { href: '/briefings', label: 'Briefings' },
 ] as const;
 
 export function SiteNav() {

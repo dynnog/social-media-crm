@@ -276,6 +276,9 @@ describe('mock mode', () => {
   it('says so, and offers no logins', async () => {
     expect((await app.inject('/api/config/capabilities')).json()).toEqual({
       adapterMode: 'mock',
+      aiProvider: 'mock',
+      aiConfigured: false,
+      briefingScheduleEnabled: false,
       oauthEnabled: { meta: false, threads: false, x: false },
     });
     expect(expectError(await app.inject('/api/oauth/x/start'), 409).code).toBe('OAUTH_NOT_CONFIGURED');

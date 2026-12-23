@@ -1,3 +1,4 @@
+import type { AiBriefing } from './ai/briefing.js';
 import type { CursorPosition } from './pagination.js';
 import type { OAuthProviderName } from './oauth/providers.js';
 import type { PipelinePosition, PipelineStage, PipelineTrack } from './pipeline.js';
@@ -70,12 +71,19 @@ export interface AccountRepository {
 
 export interface PostRepository {
   find(userId: string, postId: string): Promise<UnifiedPost | null>;
+  /** The same post with its counts and contact, as in the feed. */
+  findFeedPost(userId: string, postId: string): Promise<FeedPost | null>;
   /** Ordered by `(publishedAt DESC, id DESC)`. */
   listFeed(query: FeedQuery): Promise<FeedPost[]>;
   /** How many of the matching posts need a reply. */
   countNeedingReply(filter: FeedFilter): Promise<number>;
   /** The `unansweredCount` of each post that has any. */
   countUnanswered(postIds: readonly string[]): Promise<Map<string, number>>;
+  /** Every unanswered comment of the user: how many, and the newest `limit` with their posts. */
+  listUnanswered(
+    userId: string,
+    limit: number,
+  ): Promise<{ total: number; newest: { comment: ThreadComment; post: UnifiedPost }[] }>;
   /**
    * Marks every comment stored so far as handled. One that is stored later counts as
    * unanswered again, however old it is. `null` if there is no such post.
@@ -127,17 +135,29 @@ export interface ContactChanges extends Partial<PipelinePosition & FollowUp> {
   lastInteractionAt?: IsoTimestamp | null | undefined;
 }
 
-export interface ContactQuery extends PositionQuery {
+export interface ContactFilter {
   userId: string;
   /** Found in the name, the notes or a handle, ignoring case. */
   search?: string | undefined;
   tag?: string | undefined;
+  /** With at least one of these tags. */
+  anyTag?: readonly string[] | undefined;
   /** Only contacts without an interaction since this time. */
   staleSince?: IsoTimestamp | undefined;
   pipelineTrack?: PipelineTrack | undefined;
   pipelineStage?: PipelineStage | undefined;
+  /** Only contacts in any pipeline. */
+  inPipeline?: boolean | undefined;
   /** Only contacts to follow up with at or before this time. */
   followUpBy?: IsoTimestamp | undefined;
+}
+
+export interface ContactQuery extends ContactFilter, PositionQuery {}
+
+export interface PipelineCount {
+  track: PipelineTrack;
+  stage: PipelineStage;
+  count: number;
 }
 
 /** Stands in for "never" when sorting by last interaction, so those contacts come first. */
@@ -176,6 +196,9 @@ export interface ContactRepository {
    * NEVER_INTERACTED, id)` ascending.
    */
   list(query: ContactQuery): Promise<CrmContact[]>;
+  count(filter: ContactFilter): Promise<number>;
+  /** Contacts at each stage, in the order of the tracks and stages. Empty stages are left out. */
+  countByStage(userId: string): Promise<PipelineCount[]>;
   /** Every tag in use, in alphabetical order. */
   listTags(userId: string): Promise<string[]>;
   /** Handles of the contacts tagged `watchlist`, in alphabetical order. */
@@ -265,11 +288,20 @@ export interface SyncStateRepository {
   ): Promise<void>;
 }
 
+export interface BriefingRepository {
+  /** Returns `null`, saving nothing, if that day already has a scheduled briefing. */
+  save(briefing: AiBriefing): Promise<AiBriefing | null>;
+  hasScheduled(userId: string, briefingDate: string): Promise<boolean>;
+  /** Ordered by `(createdAt DESC, id DESC)`. */
+  list(query: PositionQuery & { userId: string }): Promise<AiBriefing[]>;
+}
+
 export interface Repositories {
   accounts: AccountRepository;
   posts: PostRepository;
   comments: CommentRepository;
   contacts: ContactRepository;
+  briefings: BriefingRepository;
   outbox: ReplyOutboxRepository;
   oauthStates: OAuthStateRepository;
   usage: UsageRepository;

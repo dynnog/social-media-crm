@@ -24,8 +24,14 @@ function ContactFilter({ contactId, onClear }: { contactId: string; onClear: () 
   );
 }
 
-export function FeedScreen({ contactId = null }: { contactId?: string | null }) {
-  const [filters, setFilters] = useState<FeedFilters>({ ...NO_FILTERS, contactId });
+export function FeedScreen({
+  contactId = null,
+  needsReply = null,
+}: {
+  contactId?: string | null;
+  needsReply?: true | null;
+}) {
+  const [filters, setFilters] = useState<FeedFilters>({ ...NO_FILTERS, contactId, needsReply });
   const [authorToSave, setAuthorToSave] = useState<FeedPost | null>(null);
   const accounts = useAccounts();
   const feed = useFeed(filters);
@@ -34,8 +40,8 @@ export function FeedScreen({ contactId = null }: { contactId?: string | null }) 
   const changeFilters = (next: FeedFilters) => {
     setFilters(next);
     window.scrollTo(0, 0);
-    // So that reloading does not bring the contact back.
-    if (filters.contactId && !next.contactId) window.history.replaceState(null, '', '/');
+    // So that reloading does not bring back a filter that came with the link.
+    if ((contactId && !next.contactId) || (needsReply && !next.needsReply)) window.history.replaceState(null, '', '/');
   };
 
   const failed = [accounts, feed].filter((query) => query.isError && !query.data);

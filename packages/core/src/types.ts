@@ -36,6 +36,9 @@ export type ReplyCapability = (typeof REPLY_CAPABILITIES)[number];
 /** Sync reads the posts of contacts with this tag. */
 export const WATCHLIST_TAG = 'watchlist';
 
+/** For people the user does not want to lose touch with. */
+export const VIP_TAG = 'vip';
+
 /** Where sync can read the posts of someone else's account. */
 export const WATCHLIST_PLATFORMS = [
   'instagram',
@@ -97,9 +100,17 @@ export interface SyncReport {
 export const ADAPTER_MODES = ['mock', 'live'] as const;
 export type AdapterMode = (typeof ADAPTER_MODES)[number];
 
+export const AI_PROVIDER_NAMES = ['mock', 'anthropic'] as const;
+export type AiProviderName = (typeof AI_PROVIDER_NAMES)[number];
+
 /** What this installation can do. Never contains credentials. */
 export interface Capabilities {
   adapterMode: AdapterMode;
+  /** Who writes briefings and drafts. */
+  aiProvider: AiProviderName;
+  /** Whether there is an API key for a real provider, even if it is not in use. */
+  aiConfigured: boolean;
+  briefingScheduleEnabled: boolean;
   /** Which logins have app credentials. `meta` covers Instagram and Facebook Pages. */
   oauthEnabled: { meta: boolean; threads: boolean; x: boolean };
 }
@@ -219,23 +230,6 @@ export interface MetricSnapshot {
   shares: number | null;
   views: number | null;
   followers: number | null;
-}
-
-export interface AiBriefingHighlight {
-  text: string;
-  postId: string | null;
-}
-
-export interface AiBriefing {
-  id: string;
-  userId: string;
-  periodStart: IsoTimestamp;
-  periodEnd: IsoTimestamp;
-  summary: string;
-  highlights: AiBriefingHighlight[];
-  /** Identifier of the model that wrote the briefing. */
-  model: string;
-  createdAt: IsoTimestamp;
 }
 
 export interface Page<T> {

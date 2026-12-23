@@ -7,7 +7,10 @@ import {
   REPLY_CAPABILITIES,
   REPLY_STATUSES,
   SYNC_STATUSES,
-  type AiBriefingHighlight,
+  type AiProviderName,
+  type BriefingContent,
+  type BriefingContext,
+  type BriefingKind,
   type PipelineStage,
   type PipelineTrack,
   type SyncState,
@@ -28,6 +31,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
 
@@ -235,14 +239,32 @@ export const aiBriefings = pgTable(
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
+    /**
+     * Not used since `context` holds what a briefing covers. Both are the time it was
+     * written, because they cannot be null.
+     */
     periodStart: instant('period_start').notNull(),
     periodEnd: instant('period_end').notNull(),
+    /** Repeats the summary in `content`, for reading the table by hand. */
     summary: text('summary').notNull(),
-    highlights: jsonb('highlights').$type<AiBriefingHighlight[]>().notNull().default([]),
+    /** Not used. `content` replaced it. */
+    highlights: jsonb('highlights').notNull().default([]),
     model: text('model').notNull(),
+    // Added later, so nullable in the database. Every row written since has them.
+    kind: text('kind').$type<BriefingKind>(),
+    briefingDate: date('briefing_date', { mode: 'string' }),
+    provider: text('provider').$type<AiProviderName>(),
+    content: jsonb('content').$type<BriefingContent>(),
+    context: jsonb('context').$type<BriefingContext>(),
     createdAt: createdAt(),
   },
-  (t) => [index('ai_briefings_user_created_idx').on(t.userId, t.createdAt)],
+  (t) => [
+    index('ai_briefings_user_created_idx').on(t.userId, t.createdAt),
+    // One morning briefing a day, whatever restarts or runs twice.
+    uniqueIndex('ai_briefings_scheduled_unique')
+      .on(t.userId, t.briefingDate)
+      .where(sql`${t.kind} = 'scheduled_morning'`),
+  ],
 );
 
 /** One row per intended reply, so that a retry can never publish it twice. */

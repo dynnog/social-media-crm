@@ -6,6 +6,7 @@ import {
   PLATFORM_LABELS,
   SOURCE_BADGES,
 } from '../lib/labels';
+import Link from 'next/link';
 import { ContactBadge } from './contacts/badges';
 import { NeedsReply } from './needs-reply';
 import { PlatformIcon } from './platform-icon';
@@ -94,14 +95,24 @@ export function FeedCard({
             {metric}
           </span>
         ))}
-        <a
-          href={post.externalUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="ml-auto underline underline-offset-4 hover:text-ink"
-        >
-          View on {platform}
-        </a>
+        <span className="ml-auto flex flex-wrap gap-x-4">
+          {post.feedSourceType === 'owned' && (
+            <Link
+              href={`/briefings?repurpose=${post.id}`}
+              className="underline underline-offset-4 hover:text-ink"
+            >
+              Repurpose
+            </Link>
+          )}
+          <a
+            href={post.externalUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline underline-offset-4 hover:text-ink"
+          >
+            View on {platform}
+          </a>
+        </span>
       </div>
     </article>
   );
