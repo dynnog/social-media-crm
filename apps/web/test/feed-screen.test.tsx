@@ -241,7 +241,55 @@ describe('comment drawer on a post that allows inline replies', () => {
 
     api.intercept(/replies/, () => Promise.reject(new TypeError('Failed to fetch')));
     await user.click(drawer.getByRole('button', { name: 'Send reply' }));
-    expect(await drawer.findByText(/may not have been sent/)).toBeInTheDocument();
+    expect(await drawer.findByText(/won't be posted twice/)).toBeInTheDocument();
+  });
+
+  it('reuses the idempotency key to retry, and changes it for a new reply', async () => {
+    const api = setUp();
+    const user = renderScreen();
+    const { drawer } = await openDrawer(user, 'Body of ig_owned');
+    const send = () => user.click(drawer.getByRole('button', { name: 'Send reply' }));
+    const keys = () => api.to(/replies/).map(({ headers }) => headers.get('idempotency-key'));
+    const restore = api.intercept(/replies/, () => apiError(500, 'INTERNAL', 'Down'));
+
+    await user.type(drawer.getByRole('textbox'), 'Hello');
+    await send();
+    await drawer.findByRole('alert');
+    // Closing the drawer must not turn the retry into a second reply.
+    await user.click(drawer.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    const reopened = (await openDrawer(user, 'Body of ig_owned')).drawer;
+    restore();
+    await user.click(reopened.getByRole('button', { name: 'Send reply' }));
+    await reopened.findByText('Reply sent');
+    expect(keys()).toHaveLength(2);
+    expect(keys()[0]).toMatch(/^[\w-]{36}$/);
+    expect(keys()[1]).toBe(keys()[0]);
+
+    await user.type(reopened.getByRole('textbox'), 'Hello');
+    await user.click(reopened.getByRole('button', { name: 'Send reply' }));
+    await waitFor(() => expect(keys()).toHaveLength(3));
+    expect(keys()[2]).not.toBe(keys()[0]);
+  });
+
+  it('asks the user to check before repeating a reply with an unknown outcome', async () => {
+    const api = setUp();
+    const user = renderScreen();
+    const { drawer } = await openDrawer(user, 'Body of ig_owned');
+    const restore = api.intercept(/replies/, () => apiError(409, 'REPLY_OUTCOME_UNKNOWN', 'Unclear'));
+    await user.type(drawer.getByRole('textbox'), 'Hello');
+    await user.click(drawer.getByRole('button', { name: 'Send reply' }));
+
+    expect(await drawer.findByText(/isn't clear whether Instagram posted/)).toBeInTheDocument();
+    expect(drawer.getByRole('link', { name: 'Check on Instagram' })).toHaveAttribute(
+      'href',
+      instagramOwned.externalUrl,
+    );
+    restore();
+    await user.click(drawer.getByRole('button', { name: "It isn't there, send again" }));
+    expect(await drawer.findByText('Reply sent')).toBeInTheDocument();
+    const [first, second] = api.to(/replies/).map(({ headers }) => headers.get('idempotency-key'));
+    expect(second).not.toBe(first);
   });
 
   it('keeps the draft when the drawer is closed and reopened', async () => {

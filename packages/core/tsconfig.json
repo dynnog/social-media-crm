@@ -1,7 +1,9 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "noEmit": true
+    "noEmit": true,
+    // For fetch, URL and Web Crypto, which every target runtime has. Not for the DOM itself.
+    "lib": ["ES2024", "DOM"]
   },
   "include": ["src", "test"]
 }

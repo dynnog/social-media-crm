@@ -1,24 +1,36 @@
 import cors from '@fastify/cors';
 import {
   feedSourceTypeSchema,
+  OAUTH_PROVIDERS,
   platformSchema,
   replyInputSchema,
+  syncInputSchema,
   type ApiErrorBody,
 } from '@social-crm/core';
-import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
+import Fastify, { type FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { toHttpFailure } from './http-errors.js';
 import type { Services } from './index.js';
+import { createLoggerOptions, type LogDestination } from './logger.js';
 import { parseInput } from './services/parse-input.js';
 
 export interface ServerOptions {
   services: Services;
   /** Every request acts as this user. There is no login yet, so only listen on localhost. */
   userId: string;
-  /** Browser origins allowed to call the API. */
+  /** Browser origins allowed to call the API. The first is where logins return to. */
   allowedOrigins: string[];
-  logger?: FastifyServerOptions['logger'];
+  /**
+   * Public hosts that forward login callbacks here, such as a tunnel. They reach the
+   * callback routes and nothing else.
+   */
+  callbackHosts?: string[];
+  /** Where to write warnings and errors. Silent if left out. */
+  log?: LogDestination;
 }
+
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+const CALLBACK_PATH = /^\/api\/oauth\/\w+\/callback$/;
 
 // These only turn query strings into service input. The services own the rules
 // for limits, cursors and ids.
@@ -34,11 +46,13 @@ const feedQuerySchema = z.object({
 });
 const commentsQuerySchema = z.object(pageQuery);
 const postParamsSchema = z.object({ postId: z.string() });
-const replyBodySchema = replyInputSchema.pick({
-  connectedAccountId: true,
-  body: true,
-  parentCommentId: true,
-});
+const replyBodySchema = replyInputSchema.omit({ userId: true, postId: true });
+const syncBodySchema = syncInputSchema.omit({ userId: true });
+const oauthParamsSchema = z.object({ platform: z.enum(OAUTH_PROVIDERS) });
+const callbackQuerySchema = z.object({ code: z.string().optional(), state: z.string().optional() });
+
+/** Without the query string, which can carry one-time login codes. */
+const pathOf = (url: string): string => url.split('?', 1)[0] ?? '';
 
 const only = <T>(value: T | undefined): T[] | undefined =>
   value === undefined ? undefined : [value];
@@ -46,13 +60,38 @@ const only = <T>(value: T | undefined): T[] | undefined =>
 /** A thin HTTP layer: translate the request, call one service method, return its result. */
 export async function buildServer(options: ServerOptions): Promise<FastifyInstance> {
   const { services, userId } = options;
-  const app = Fastify({ logger: options.logger ?? false });
+  const app = Fastify({ logger: options.log ? createLoggerOptions(options.log) : false });
+  const callbackHosts = new Set(options.callbackHosts);
+
+  app.addHook('onRequest', async (request, reply) => {
+    const refuse = (code: string, message: string) => {
+      const body: ApiErrorBody = { error: { code, message } };
+      return reply.status(403).send(body);
+    };
+    // A malicious page can point its own domain at this machine to read the API as if
+    // it were local. Its requests still carry that domain as the host.
+    const path = pathOf(request.url);
+    const isCallback = CALLBACK_PATH.test(path) && callbackHosts.has(request.hostname);
+    if (!LOCAL_HOSTS.has(request.hostname) && !isCallback) {
+      return refuse('HOST_NOT_ALLOWED', 'This API only answers on localhost.');
+    }
+    // CORS hides responses from other sites but still lets simple POSTs through.
+    const { origin } = request.headers;
+    if (request.method === 'POST' && origin && !options.allowedOrigins.includes(origin)) {
+      return refuse('ORIGIN_NOT_ALLOWED', 'This site may not use the API.');
+    }
+    return undefined;
+  });
 
   await app.register(cors, { origin: options.allowedOrigins, methods: ['GET', 'POST'] });
 
   app.setErrorHandler((error, request, reply) => {
     const failure = toHttpFailure(error);
-    if (failure.status >= 500) request.log.error(error);
+    if (failure.status >= 500) request.log.error({ err: error, req: request }, 'Request failed');
+    // The user sees a 409, but the cause is a failure worth investigating.
+    else if (failure.body.error.code === 'REPLY_OUTCOME_UNKNOWN') {
+      request.log.warn({ err: error, req: request }, 'Reply outcome unknown');
+    }
     return reply
       .status(failure.status)
       .headers(failure.headers ?? {})
@@ -61,7 +100,10 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
 
   app.setNotFoundHandler((request, reply) => {
     const body: ApiErrorBody = {
-      error: { code: 'ROUTE_NOT_FOUND', message: `No route for ${request.method} ${request.url}` },
+      error: {
+        code: 'ROUTE_NOT_FOUND',
+        message: `No route for ${request.method} ${pathOf(request.url)}`,
+      },
     };
     return reply.status(404).send(body);
   });
@@ -96,8 +138,38 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   app.post('/api/posts/:postId/replies', async (request, reply) => {
     const { postId } = parseInput(postParamsSchema, request.params);
     const input = parseInput(replyBodySchema, request.body);
-    const comment = await services.comments.replyToPost({ ...input, userId, postId });
+    const header = request.headers['idempotency-key'];
+    const idempotencyKey = typeof header === 'string' ? header : input.idempotencyKey;
+    const comment = await services.comments.replyToPost({
+      ...input,
+      idempotencyKey,
+      userId,
+      postId,
+    });
     return reply.status(201).send(comment);
+  });
+
+  app.get('/api/config/capabilities', () => services.oauth.capabilities());
+
+  app.post('/api/sync', (request) =>
+    services.sync.sync({ ...parseInput(syncBodySchema, request.body ?? {}), userId }),
+  );
+
+  app.get('/api/oauth/:platform/start', async (request, reply) => {
+    const { platform } = parseInput(oauthParamsSchema, request.params);
+    const { url } = await services.oauth.start({ userId, provider: platform });
+    return reply.redirect(url);
+  });
+
+  app.get('/api/oauth/:platform/callback', async (request, reply) => {
+    const { platform } = parseInput(oauthParamsSchema, request.params);
+    const { connectedAccountIds } = await services.oauth.complete({
+      ...parseInput(callbackQuerySchema, request.query),
+      userId,
+      provider: platform,
+    });
+    const outcome = connectedAccountIds.length > 0 ? 'connected' : 'declined';
+    return reply.redirect(`${options.allowedOrigins[0] ?? ''}/?login=${outcome}`);
   });
 
   return app;

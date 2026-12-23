@@ -7,6 +7,15 @@
 export const PLATFORMS = ['instagram', 'facebook', 'threads', 'x', 'youtube', 'twitch'] as const;
 export type Platform = (typeof PLATFORMS)[number];
 
+export const PLATFORM_LABELS: Record<Platform, string> = {
+  instagram: 'Instagram',
+  facebook: 'Facebook',
+  threads: 'Threads',
+  x: 'X',
+  youtube: 'YouTube',
+  twitch: 'Twitch',
+};
+
 export const META_PLATFORMS = [
   'instagram',
   'facebook',
@@ -38,6 +47,49 @@ export interface ConnectedAccount {
   displayName: string;
   status: AccountStatus;
   tokenExpiresAt: IsoTimestamp | null;
+}
+
+export const SYNC_STATUSES = [
+  'ok',
+  'budget_limited',
+  'rate_limited',
+  'auth_expired',
+  'failed',
+] as const;
+/** How an account's last sync ended. Anything fetched before a problem was kept. */
+export type SyncStatus = (typeof SYNC_STATUSES)[number];
+
+/** An account as shown in the app, with how its last sync went. */
+export interface AccountOverview extends ConnectedAccount {
+  lastSync: { at: IsoTimestamp; status: SyncStatus } | null;
+}
+
+export interface AccountSyncResult {
+  connectedAccountId: string;
+  status: SyncStatus;
+  /** Posts and comments that were not stored before. */
+  newPosts: number;
+  newComments: number;
+  /** What to tell the user, or `null` if nothing went wrong. */
+  message: string | null;
+}
+
+export interface SyncReport {
+  accounts: AccountSyncResult[];
+  newPosts: number;
+  newComments: number;
+  /** True if reading stopped at our own limit or at the platform's spending cap. */
+  budgetLimited: boolean;
+}
+
+export const ADAPTER_MODES = ['mock', 'live'] as const;
+export type AdapterMode = (typeof ADAPTER_MODES)[number];
+
+/** What this installation can do. Never contains credentials. */
+export interface Capabilities {
+  adapterMode: AdapterMode;
+  /** Which logins have app credentials. `meta` covers Instagram and Facebook Pages. */
+  oauthEnabled: { meta: boolean; threads: boolean; x: boolean };
 }
 
 export interface CrmContactHandle {

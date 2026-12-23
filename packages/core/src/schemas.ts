@@ -1,17 +1,23 @@
 import { z } from 'zod';
+import { OAUTH_PROVIDERS } from './oauth/providers.js';
 import {
   ACCOUNT_STATUSES,
+  ADAPTER_MODES,
   FEED_SOURCE_TYPES,
   MEDIA_TYPES,
   PLATFORMS,
   REPLY_CAPABILITIES,
+  SYNC_STATUSES,
+  type AccountOverview,
   type AiBriefing,
+  type Capabilities,
   type CommentThread,
   type ConnectedAccount,
   type CrmContact,
   type FeedPost,
   type MetricSnapshot,
   type Page,
+  type SyncReport,
   type UnifiedComment,
   type UnifiedPost,
 } from './types.js';
@@ -156,6 +162,34 @@ export const commentThreadSchema = z.object({
   }),
 }) satisfies z.ZodType<CommentThread>;
 
+const syncStatusSchema = z.enum(SYNC_STATUSES);
+
+export const accountOverviewSchema = connectedAccountSchema.extend({
+  lastSync: z.object({ at: isoTimestampSchema, status: syncStatusSchema }).nullable(),
+}) satisfies z.ZodType<AccountOverview>;
+
+const newItems = z.int().nonnegative();
+
+export const syncReportSchema = z.object({
+  accounts: z.array(
+    z.object({
+      connectedAccountId: id,
+      status: syncStatusSchema,
+      newPosts: newItems,
+      newComments: newItems,
+      message: z.string().nullable(),
+    }),
+  ),
+  newPosts: newItems,
+  newComments: newItems,
+  budgetLimited: z.boolean(),
+}) satisfies z.ZodType<SyncReport>;
+
+export const capabilitiesSchema = z.object({
+  adapterMode: z.enum(ADAPTER_MODES),
+  oauthEnabled: z.object({ meta: z.boolean(), threads: z.boolean(), x: z.boolean() }),
+}) satisfies z.ZodType<Capabilities>;
+
 /** Body of every failed HTTP response. */
 export const apiErrorSchema = z.object({
   error: z.object({
@@ -198,8 +232,33 @@ export const replyInputSchema = z.object({
   /** Set to answer a specific comment instead of the post itself. */
   parentCommentId: id.nullish(),
   body: nonEmpty.max(10_000),
+  /**
+   * Identifies one intended reply. Repeating a call with the same key never posts
+   * twice. Generated if left out, in which case a retry counts as a new reply.
+   */
+  idempotencyKey: z
+    .string()
+    .regex(/^[!-~]{1,200}$/, 'Use 1 to 200 printable characters without spaces')
+    .optional(),
 });
 export type ReplyInput = z.input<typeof replyInputSchema>;
+
+export const syncInputSchema = z.object({
+  userId: id,
+  /** Leave out to sync every account. */
+  connectedAccountId: id.nullish(),
+});
+export type SyncInput = z.input<typeof syncInputSchema>;
+
+export const startOAuthInputSchema = z.object({ userId: id, provider: z.enum(OAUTH_PROVIDERS) });
+export type StartOAuthInput = z.input<typeof startOAuthInputSchema>;
+
+export const completeOAuthInputSchema = startOAuthInputSchema.extend({
+  /** Missing if the user declined. */
+  code: z.string().min(1).optional(),
+  state: z.string().min(1).optional(),
+});
+export type CompleteOAuthInput = z.input<typeof completeOAuthInputSchema>;
 
 export const createContactInputSchema = z.object({
   userId: id,

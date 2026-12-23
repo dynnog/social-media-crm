@@ -103,7 +103,11 @@ async function findPost(
 it('AccountService lists only the user\'s own accounts', async () => {
   const mine = await services.accounts.listAccounts({ userId: SEED_USER_ID });
   expect(mine).toHaveLength(Object.keys(SEED_ACCOUNTS).length);
-  expect(mine).toEqual(expect.arrayContaining(Object.values(SEED_ACCOUNTS)));
+  expect(mine).toEqual(
+    expect.arrayContaining(
+      Object.values(SEED_ACCOUNTS).map((account) => ({ ...account, lastSync: null })),
+    ),
+  );
   const theirs = await services.accounts.listAccounts({ userId: OTHER_USER_ID });
   expect(theirs.map((account) => account.id)).toEqual([OTHER_ACCOUNT_ID]);
 });

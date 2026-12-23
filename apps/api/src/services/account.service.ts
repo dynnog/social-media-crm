@@ -1,14 +1,14 @@
 import {
   listAccountsInputSchema,
+  type AccountOverview,
   type AccountRepository,
-  type ConnectedAccount,
   type ListAccountsInput,
 } from '@social-crm/core';
 import { parseInput } from './parse-input.js';
 
 export interface AccountService {
   /** All of the user's connected accounts, by platform then handle. Never includes tokens. */
-  listAccounts(input: ListAccountsInput): Promise<ConnectedAccount[]>;
+  listAccounts(input: ListAccountsInput): Promise<AccountOverview[]>;
 }
 
 export function createAccountService(deps: { accounts: AccountRepository }): AccountService {

@@ -1,7 +1,7 @@
 import type { ConnectedAccount, FeedPost, UnifiedComment } from '@social-crm/core';
 import { useEffect, useRef } from 'react';
 import { formatTime, PLATFORM_LABELS } from '../lib/labels';
-import { useComments } from '../lib/queries';
+import { useComments, type Draft } from '../lib/queries';
 import { PlatformIcon } from './platform-icon';
 import { InlineReply, ManualReply } from './reply-forms';
 import { Button, ErrorState, Skeleton } from './ui';
@@ -94,8 +94,8 @@ export function CommentDrawer({
 }: {
   post: FeedPost;
   account: ConnectedAccount | undefined;
-  draft: string;
-  onDraftChange: (draft: string) => void;
+  draft: Draft;
+  onDraftChange: (text: string) => void;
   onClose: () => void;
 }) {
   // A modal <dialog> provides the focus trap, Escape to close and focus return.
@@ -144,7 +144,7 @@ export function CommentDrawer({
               onDraftChange={onDraftChange}
             />
           ) : (
-            <ManualReply post={post} draft={draft} onDraftChange={onDraftChange} />
+            <ManualReply post={post} draft={draft.text} onDraftChange={onDraftChange} />
           )}
         </footer>
       </div>

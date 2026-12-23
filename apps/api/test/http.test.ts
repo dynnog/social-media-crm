@@ -1,15 +1,16 @@
 import {
+  accountOverviewSchema,
   apiErrorSchema,
   AuthExpiredError,
   buildXReplyIntentUrl,
   commentThreadSchema,
-  connectedAccountSchema,
   createAdapterRegistry,
   feedPageSchema,
   MockMetaAdapter,
   MockXAdapter,
   RateLimitError,
   stableId,
+  syncReportSchema,
   unifiedCommentSchema,
   type FeedPost,
   type FeedSourceType,
@@ -89,7 +90,7 @@ it('GET /api/accounts lists every account without tokens', async () => {
   const { items } = response.json<{ items: unknown[] }>();
   expect(items).toHaveLength(Object.keys(SEED_ACCOUNTS).length);
   // Strict, so an unexpected field such as a token fails the test.
-  for (const item of items) connectedAccountSchema.strict().parse(item);
+  for (const item of items) accountOverviewSchema.strict().parse(item);
 });
 
 describe('GET /api/feed', () => {
@@ -256,17 +257,55 @@ describe('POST /api/posts/:postId/replies', () => {
   it.each([
     ['a rate limit', new RateLimitError('x', 1_500), 429, 'RATE_LIMITED'],
     ['an expired login', new AuthExpiredError('x', SEED_ACCOUNTS.xMain.id), 409, 'AUTH_EXPIRED'],
-    ['an unexpected error', new Error('secret detail'), 500, 'INTERNAL'],
+    ['an unexpected error', new Error('secret detail'), 409, 'REPLY_OUTCOME_UNKNOWN'],
   ])('reports %s from the platform', async (_name, error, status, code) => {
     const connectedAccountId = SEED_ACCOUNTS.xMain.id;
     const post = await findPost(connectedAccountId, 'owned');
     vi.spyOn(x, 'postReply').mockRejectedValueOnce(error);
     const response = await sendReply(post.id, { connectedAccountId, body: 'Hi' });
+    await createRepositories(connection.db).accounts.setStatus(connectedAccountId, 'active');
 
     expect(expectError(response, status).code).toBe(code);
     expect(response.body).not.toContain('secret detail');
     expect(response.headers['retry-after']).toBe(status === 429 ? '2' : undefined);
   });
+});
+
+describe('mock mode', () => {
+  it('says so, and offers no logins', async () => {
+    expect((await app.inject('/api/config/capabilities')).json()).toEqual({
+      adapterMode: 'mock',
+      oauthEnabled: { meta: false, threads: false, x: false },
+    });
+    expect(expectError(await app.inject('/api/oauth/x/start'), 409).code).toBe('OAUTH_NOT_CONFIGURED');
+    expectError(await app.inject('/api/oauth/myspace/start'), 400);
+  });
+
+  it('syncs the demo accounts without changing the demo data', async () => {
+    const before = await getFeed({ limit: '100' });
+    const response = await app.inject({ method: 'POST', url: '/api/sync' });
+    expect(response.statusCode).toBe(200);
+    const report = syncReportSchema.parse(response.json());
+    expect(report).toMatchObject({ newPosts: 0, newComments: 0, budgetLimited: false });
+    expect(report.accounts.map((account) => account.status)).toEqual(Array(6).fill('ok'));
+    expect(await getFeed({ limit: '100' })).toEqual(before);
+  });
+});
+
+it('accepts the idempotency key as a header or in the body', async () => {
+  const connectedAccountId = SEED_ACCOUNTS.xBuilds.id;
+  const post = await findPost(connectedAccountId, 'owned');
+  const reply = { connectedAccountId, body: 'Only once' };
+  const viaBody = await sendReply(post.id, { ...reply, idempotencyKey: 'abc' });
+  const viaHeader = await app.inject({
+    method: 'POST',
+    url: `/api/posts/${post.id}/replies`,
+    headers: { 'idempotency-key': 'abc' },
+    payload: reply,
+  });
+  expect(viaBody.statusCode).toBe(201);
+  expect(viaHeader.json()).toEqual(viaBody.json());
+  expect((await findPost(connectedAccountId, 'owned')).commentCount).toBe(post.commentCount + 1);
 });
 
 it('only lets the configured web origin read responses', async () => {
@@ -277,5 +316,8 @@ it('only lets the configured web origin read responses', async () => {
 });
 
 it('answers unknown routes with a structured 404', async () => {
-  expect(expectError(await app.inject('/nope'), 404).code).toBe('ROUTE_NOT_FOUND');
+  expect(expectError(await app.inject('/nope?code=secret'), 404)).toEqual({
+    code: 'ROUTE_NOT_FOUND',
+    message: 'No route for GET /nope',
+  });
 });

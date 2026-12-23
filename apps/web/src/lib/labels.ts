@@ -1,13 +1,6 @@
 import type { FeedSourceType, MediaType, Platform } from '@social-crm/core';
 
-export const PLATFORM_LABELS: Record<Platform, string> = {
-  instagram: 'Instagram',
-  facebook: 'Facebook',
-  threads: 'Threads',
-  x: 'X',
-  youtube: 'YouTube',
-  twitch: 'Twitch',
-};
+export { PLATFORM_LABELS } from '@social-crm/core';
 
 /** Platforms with an adapter. */
 export const AVAILABLE_PLATFORMS = [

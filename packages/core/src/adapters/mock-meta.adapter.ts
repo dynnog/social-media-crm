@@ -1,5 +1,8 @@
-import { assertCanReply, type PostReplyRequest } from '../adapter.js';
-import { ValidationError } from '../errors.js';
+import {
+  assertCanReply,
+  assertRepliesFromSameAccount,
+  type PostReplyRequest,
+} from '../adapter.js';
 import {
   META_PLATFORMS,
   type ConnectedAccount,
@@ -19,21 +22,12 @@ const STUDIO = { handle: 'northlight.studio', name: 'Northlight Studio' };
 export class MockMetaAdapter extends MockAdapter {
   readonly platforms = META_PLATFORMS;
 
-  /**
-   * Meta grants comment access through the account that owns or was mentioned in
-   * the post, so no other connected account can send the reply.
-   */
   override async postReply(
     account: ConnectedAccount,
     request: PostReplyRequest,
   ): Promise<UnifiedComment> {
-    const { post } = request;
-    assertCanReply(account, post);
-    if (account.id !== post.connectedAccountId) {
-      throw new ValidationError(
-        `${post.platform} replies must come from the account the post was fetched through`,
-      );
-    }
+    assertCanReply(account, request.post);
+    assertRepliesFromSameAccount(account, request.post);
     return super.postReply(account, request);
   }
 

@@ -1,11 +1,19 @@
 import {
+  AdapterError,
   AuthExpiredError,
   ConflictError,
   DomainError,
   NotFoundError,
+  OAuthFailedError,
+  OAuthNotConfiguredError,
+  OAuthRejectedError,
   PlatformMismatchError,
   RateLimitError,
+  ReadBudgetExceededError,
+  redactSecrets,
   ReplyNotSupportedError,
+  ReplyOutcomeUnknownError,
+  SpendLimitError,
   ValidationError,
   type ApiErrorBody,
 } from '@social-crm/core';
@@ -19,12 +27,18 @@ export interface HttpFailure {
 function statusOf(error: DomainError): number {
   if (error instanceof ValidationError) return 400;
   if (error instanceof PlatformMismatchError) return 400;
+  if (error instanceof OAuthRejectedError) return 400;
   if (error instanceof NotFoundError) return 404;
   if (error instanceof ConflictError) return 409;
+  if (error instanceof OAuthNotConfiguredError) return 409;
+  if (error instanceof ReplyOutcomeUnknownError) return 409;
   // The request is fine, but the account's state prevents it until it is reconnected.
   if (error instanceof AuthExpiredError) return 409;
   if (error instanceof ReplyNotSupportedError) return 422;
   if (error instanceof RateLimitError) return 429;
+  if (error instanceof ReadBudgetExceededError || error instanceof SpendLimitError) return 429;
+  // The platform is the one that failed, not this server.
+  if (error instanceof AdapterError || error instanceof OAuthFailedError) return 502;
   return 500;
 }
 
@@ -39,7 +53,8 @@ function clientStatusOf(error: unknown): number | null {
 
 export function toHttpFailure(error: unknown): HttpFailure {
   if (error instanceof DomainError) {
-    const body: ApiErrorBody = { error: { code: error.code, message: error.message } };
+    const body: ApiErrorBody = { error: { code: error.code, message: redactSecrets(error.message) } };
+    if (error instanceof ReplyOutcomeUnknownError) body.error.externalUrl = error.externalUrl;
     if (error instanceof ReplyNotSupportedError) {
       body.error.externalUrl = error.externalUrl;
       body.error.manualReplyUrl = error.manualReplyUrl;

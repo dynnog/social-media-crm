@@ -61,10 +61,14 @@ describe('migrated and seeded database', () => {
     );
     expect(rows.map((row) => row.table_name)).toEqual([
       'ai_briefings',
+      'api_usage_ledger',
       'connected_accounts',
       'crm_contact_handles',
       'crm_contacts',
       'metric_snapshots',
+      'oauth_states',
+      'reply_outbox',
+      'sync_states',
       'unified_comments',
       'unified_posts',
       'users',

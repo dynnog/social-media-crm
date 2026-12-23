@@ -127,10 +127,11 @@ describe('MockMetaAdapter', () => {
       const adapter = new MockMetaAdapter();
       const post = await firstPost(adapter, instagram, 'owned');
       await adapter.postReply(instagram, { post, body: 'Same' });
+      const { metrics } = await adapter.fetchPosts(instagram, { sourceType: 'owned', limit: 10 });
       return {
         post,
         comments: await adapter.fetchComments(instagram, post, { limit: 50 }),
-        metrics: await adapter.fetchPostMetrics(instagram, post),
+        metrics,
       };
     };
     expect(await run()).toEqual(await run());

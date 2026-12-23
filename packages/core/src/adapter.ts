@@ -1,18 +1,48 @@
-import { DomainError, PlatformMismatchError } from './errors.js';
+import {
+  DomainError,
+  NotFoundError,
+  PlatformMismatchError,
+  ValidationError,
+} from './errors.js';
 import { manualReplyUrl, replyCapabilityFor } from './reply-policy.js';
-import type {
-  ConnectedAccount,
-  FeedSourceType,
-  MetricSnapshot,
-  Page,
-  Platform,
-  UnifiedComment,
-  UnifiedPost,
+import {
+  PLATFORM_LABELS,
+  type ConnectedAccount,
+  type FeedSourceType,
+  type MetricSnapshot,
+  type Page,
+  type Platform,
+  type UnifiedComment,
+  type UnifiedPost,
 } from './types.js';
+
+/** Limits how many billable items may be read from a platform. */
+export interface ReadBudget {
+  /** Reserves up to `wanted` reads, or `null` if fewer than `minimum` are left. */
+  reserve(wanted: number, minimum: number): Promise<number | null>;
+  /** Gives back reads that were reserved but not used. */
+  release(unused: number): Promise<void>;
+}
 
 export interface PageQuery {
   limit: number;
+  /** Opaque: only the adapter that returned it can read it. */
   cursor?: string | null | undefined;
+  /** Required by adapters whose platform bills for reads. */
+  budget?: ReadBudget | undefined;
+}
+
+export interface PostQuery extends PageQuery {
+  sourceType: FeedSourceType;
+  /** For `watchlist`: whose posts to read. */
+  watchedHandle?: string | undefined;
+  /** `platformPostId` of the newest post already stored. Adapters may use it to read less. */
+  sinceId?: string | undefined;
+}
+
+export interface PostPage extends Page<UnifiedPost> {
+  /** Engagement reported along with the posts. */
+  metrics: MetricSnapshot[];
 }
 
 export interface PostReplyRequest {
@@ -31,22 +61,24 @@ export interface PlatformAdapter {
   readonly platforms: readonly Platform[];
 
   /** Newest first. */
-  fetchPosts(
-    account: ConnectedAccount,
-    query: PageQuery & { sourceType: FeedSourceType },
-  ): Promise<Page<UnifiedPost>>;
+  fetchPosts(account: ConnectedAccount, query: PostQuery): Promise<PostPage>;
 
-  /** Oldest first, replies included as rows with a `parentCommentId`. */
+  /**
+   * Replies are included as rows with a `parentCommentId`. Order is up to the
+   * platform; storage sorts them.
+   */
   fetchComments(
     account: ConnectedAccount,
     post: UnifiedPost,
     query: PageQuery,
   ): Promise<Page<UnifiedComment>>;
 
-  /** Must reject with `ReplyNotSupportedError` before any network call if the post is link-only. */
+  /**
+   * Must reject with `ReplyNotSupportedError` before any network call if the post is
+   * link-only, and with `ReplyOutcomeUnknownError` if the reply may have been
+   * published. Any other `DomainError` promises that it was not.
+   */
   postReply(account: ConnectedAccount, request: PostReplyRequest): Promise<UnifiedComment>;
-
-  fetchPostMetrics(account: ConnectedAccount, post: UnifiedPost): Promise<MetricSnapshot>;
 }
 
 /** A platform refused or could not serve a request. */
@@ -71,7 +103,7 @@ export class RateLimitError extends AdapterError {
     readonly retryAfterMs: number | null,
     options?: ErrorOptions,
   ) {
-    super(platform, `${platform} rate limit reached`, options);
+    super(platform, `${PLATFORM_LABELS[platform]} is limiting requests. Try again later.`, options);
   }
 }
 
@@ -83,7 +115,7 @@ export class AuthExpiredError extends AdapterError {
     readonly connectedAccountId: string,
     options?: ErrorOptions,
   ) {
-    super(platform, `The ${platform} account must be reconnected`, options);
+    super(platform, `The ${PLATFORM_LABELS[platform]} account needs to be reconnected.`, options);
   }
 }
 
@@ -98,10 +130,47 @@ export class ReplyNotSupportedError extends AdapterError {
   constructor(post: UnifiedPost) {
     super(
       post.platform,
-      `${post.platform} does not allow replying to this post by API. Open ${post.externalUrl}`,
+      `${PLATFORM_LABELS[post.platform]} does not allow replying to this post by API. Open ${post.externalUrl}`,
     );
     this.externalUrl = post.externalUrl;
     this.manualReplyUrl = manualReplyUrl(post);
+  }
+}
+
+/**
+ * The reply was sent, but it is not known whether the platform published it. It
+ * must not be sent again automatically, because that could post it twice.
+ */
+export class ReplyOutcomeUnknownError extends AdapterError {
+  override readonly code = 'REPLY_OUTCOME_UNKNOWN';
+  /** Where the user can check. */
+  readonly externalUrl: string;
+
+  constructor(post: UnifiedPost, options?: ErrorOptions) {
+    super(
+      post.platform,
+      `It is not known whether ${PLATFORM_LABELS[post.platform]} published this reply. Check the post before sending it again.`,
+      options,
+    );
+    this.externalUrl = post.externalUrl;
+  }
+}
+
+/** Our own cap on billable reads would be exceeded. Nothing was requested. */
+export class ReadBudgetExceededError extends AdapterError {
+  override readonly code = 'READ_BUDGET_EXCEEDED';
+
+  constructor(platform: Platform) {
+    super(platform, `The read limit you set for ${PLATFORM_LABELS[platform]} was reached. What was read so far is saved.`);
+  }
+}
+
+/** The platform refused because its own credits or spending cap ran out. */
+export class SpendLimitError extends AdapterError {
+  override readonly code = 'SPEND_LIMIT_REACHED';
+
+  constructor(platform: Platform) {
+    super(platform, `Your ${PLATFORM_LABELS[platform]} API credits ran out, or its spending cap was reached.`);
   }
 }
 
@@ -119,6 +188,22 @@ export function assertCanReply(account: ConnectedAccount, post: UnifiedPost): vo
   }
 }
 
+/**
+ * Meta grants comment access through the account that owns or was mentioned in the
+ * post, so no other connected account can send the reply.
+ */
+export function assertRepliesFromSameAccount(account: ConnectedAccount, post: UnifiedPost): void {
+  if (account.id !== post.connectedAccountId) {
+    throw new ValidationError(
+      `${PLATFORM_LABELS[post.platform]} replies must come from the account the post was fetched through`,
+    );
+  }
+}
+
+export function assertParentOnPost(parent: UnifiedComment | null, post: UnifiedPost): void {
+  if (parent && parent.postId !== post.id) throw new NotFoundError('comment', parent.id);
+}
+
 export interface AdapterRegistry {
   get(platform: Platform): PlatformAdapter;
 }
@@ -134,7 +219,7 @@ export function createAdapterRegistry(adapters: readonly PlatformAdapter[]): Ada
   return {
     get(platform) {
       const adapter = byPlatform.get(platform);
-      if (!adapter) throw new AdapterError(platform, `${platform} is not supported yet`);
+      if (!adapter) throw new AdapterError(platform, `${PLATFORM_LABELS[platform]} is not supported yet`);
       return adapter;
     },
   };

@@ -28,7 +28,12 @@
         "PGLITE_DATA_DIR",
         "API_PORT",
         "WEB_ORIGINS",
-        "NEXT_PUBLIC_API_URL"
+        "NEXT_PUBLIC_API_URL",
+        "ADAPTER_MODE",
+        "TOKEN_ENCRYPTION_KEY",
+        "META_*",
+        "THREADS_*",
+        "X_*"
       ]
     }
   }

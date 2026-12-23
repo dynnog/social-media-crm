@@ -6,13 +6,57 @@ import {
   useQueryClient,
   type InfiniteData,
 } from '@tanstack/react-query';
-import { fetchAccounts, fetchComments, fetchFeed, sendReply, type FeedFilters } from './api-client';
+import {
+  ApiError,
+  fetchAccounts,
+  fetchCapabilities,
+  fetchComments,
+  fetchFeed,
+  sendReply,
+  syncNow,
+  type FeedFilters,
+} from './api-client';
+
+/** Text the user is writing, and the key that identifies it as one reply. */
+export interface Draft {
+  text: string;
+  idempotencyKey: string;
+}
+
+/** Any change to the text makes it a different reply, so it gets a new key. */
+export const createDraft = (text: string): Draft => ({
+  text,
+  idempotencyKey: crypto.randomUUID(),
+});
 
 const FEED_KEY = 'feed';
+const ACCOUNTS_KEY = ['accounts'];
 const commentsKey = (postId: string) => ['comments', postId];
 
+export function useCapabilities() {
+  return useQuery({
+    queryKey: ['capabilities'],
+    queryFn: ({ signal }) => fetchCapabilities(signal),
+    staleTime: Infinity,
+  });
+}
+
+export function useSync() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: syncNow,
+    // Also after a failure: part of the work may have been saved.
+    onSettled: () =>
+      Promise.all(
+        [[FEED_KEY], ['comments'], ACCOUNTS_KEY].map((queryKey) =>
+          queryClient.invalidateQueries({ queryKey }),
+        ),
+      ),
+  });
+}
+
 export function useAccounts() {
-  return useQuery({ queryKey: ['accounts'], queryFn: ({ signal }) => fetchAccounts(signal) });
+  return useQuery({ queryKey: ACCOUNTS_KEY, queryFn: ({ signal }) => fetchAccounts(signal) });
 }
 
 export function useFeed(filters: FeedFilters) {
@@ -40,8 +84,18 @@ export function useComments(postId: string) {
 export function useReply(post: FeedPost, onSent: () => void) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (body: string) =>
-      sendReply(post.id, { connectedAccountId: post.connectedAccountId, body }),
+    mutationFn: ({ text, idempotencyKey }: Draft) =>
+      sendReply(
+        post.id,
+        { connectedAccountId: post.connectedAccountId, body: text.trim() },
+        idempotencyKey,
+      ),
+    onError(error) {
+      // Shows the prompt to reconnect.
+      if (error instanceof ApiError && error.code === 'AUTH_EXPIRED') {
+        void queryClient.invalidateQueries({ queryKey: ACCOUNTS_KEY });
+      }
+    },
     // Defined here rather than in mutate(), so it still runs if the drawer has been closed.
     onSuccess(reply) {
       queryClient.setQueryData<InfiniteData<CommentThread>>(commentsKey(post.id), (thread) =>

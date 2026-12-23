@@ -1,21 +1,30 @@
 import {
+  accountOverviewSchema,
   apiErrorSchema,
+  capabilitiesSchema,
   commentThreadSchema,
-  connectedAccountSchema,
   feedPageSchema,
+  syncReportSchema,
   unifiedCommentSchema,
+  type AccountOverview,
+  type Capabilities,
   type CommentThread,
-  type ConnectedAccount,
   type FeedPost,
   type FeedSourceType,
+  type OAuthProviderName,
   type Page,
   type Platform,
+  type SyncReport,
   type UnifiedComment,
 } from '@social-crm/core';
 import { z } from 'zod';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
 const TIMEOUT_MS = 15_000;
+/** Threads prepares a reply for up to half a minute before it is published. */
+const REPLY_TIMEOUT_MS = 90_000;
+/** A first sync can make dozens of requests. */
+const SYNC_TIMEOUT_MS = 300_000;
 const FEED_PAGE_SIZE = 10;
 const COMMENTS_PAGE_SIZE = 100;
 
@@ -42,8 +51,9 @@ async function request<Schema extends z.ZodType>(
   path: string,
   schema: Schema,
   init: RequestInit = {},
+  timeoutMs = TIMEOUT_MS,
 ): Promise<z.output<Schema>> {
-  const timeout = AbortSignal.timeout(TIMEOUT_MS);
+  const timeout = AbortSignal.timeout(timeoutMs);
   let response: Response;
   let body: unknown;
   try {
@@ -92,9 +102,24 @@ const query = (params: Record<string, string | number | null>): string => {
   return search.toString();
 };
 
-const accountListSchema = z.object({ items: z.array(connectedAccountSchema) });
+const accountListSchema = z.object({ items: z.array(accountOverviewSchema) });
 
-export async function fetchAccounts(signal?: AbortSignal): Promise<ConnectedAccount[]> {
+/** Leads to the platform's login page and back to this app. A link, not a request. */
+export const loginUrl = (provider: OAuthProviderName): string =>
+  `${API_URL}/api/oauth/${provider}/start`;
+
+export const fetchCapabilities = (signal?: AbortSignal): Promise<Capabilities> =>
+  request('/api/config/capabilities', capabilitiesSchema, { signal });
+
+export const syncNow = (): Promise<SyncReport> =>
+  request(
+    '/api/sync',
+    syncReportSchema,
+    { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' },
+    SYNC_TIMEOUT_MS,
+  );
+
+export async function fetchAccounts(signal?: AbortSignal): Promise<AccountOverview[]> {
   return (await request('/api/accounts', accountListSchema, { signal })).items;
 }
 
@@ -119,10 +144,17 @@ export function fetchComments(
 export function sendReply(
   postId: string,
   reply: { connectedAccountId: string; body: string },
+  /** Reuse it to retry the same reply: the API then never posts it twice. */
+  idempotencyKey: string,
 ): Promise<UnifiedComment> {
-  return request(`/api/posts/${postId}/replies`, unifiedCommentSchema, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(reply),
-  });
+  return request(
+    `/api/posts/${postId}/replies`,
+    unifiedCommentSchema,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'idempotency-key': idempotencyKey },
+      body: JSON.stringify(reply),
+    },
+    REPLY_TIMEOUT_MS,
+  );
 }

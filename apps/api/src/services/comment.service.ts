@@ -1,10 +1,14 @@
 import {
   assertCanReply,
+  AuthExpiredError,
+  ConflictError,
   decodeCursor,
+  DomainError,
   listCommentsInputSchema,
   manualReplyUrl,
   NotFoundError,
   replyInputSchema,
+  ReplyOutcomeUnknownError,
   toPage,
   type AccountRepository,
   type AdapterRegistry,
@@ -12,7 +16,10 @@ import {
   type CommentThread,
   type ListCommentsInput,
   type PostRepository,
+  type ReplyAttempt,
   type ReplyInput,
+  type ReplyOutboxRepository,
+  type ReplyRequest,
   type UnifiedComment,
 } from '@social-crm/core';
 import { parseInput } from './parse-input.js';
@@ -29,6 +36,11 @@ export interface CommentService {
    * contacting the platform with `PlatformMismatchError` if the account is on
    * another platform, or `ReplyNotSupportedError` (which carries the post's
    * `externalUrl`) if the post can only be answered on the platform itself.
+   *
+   * Calling again with the same `idempotencyKey` never publishes twice. If the
+   * reply is already out, it returns that reply, first storing it if that failed
+   * before. If it is not known whether it is out, it rejects with
+   * `ReplyOutcomeUnknownError`.
    */
   replyToPost(input: ReplyInput): Promise<UnifiedComment>;
 }
@@ -37,8 +49,50 @@ export function createCommentService(deps: {
   accounts: AccountRepository;
   posts: PostRepository;
   comments: CommentRepository;
+  outbox: ReplyOutboxRepository;
   adapters: AdapterRegistry;
 }): CommentService {
+  const { outbox } = deps;
+  /**
+   * Published replies that the outbox could not record. If the database fails at
+   * that moment, a retry still finds the reply here.
+   */
+  const unrecorded = new Map<string, UnifiedComment>();
+
+  async function record(attemptId: string, reply: UnifiedComment): Promise<UnifiedComment> {
+    unrecorded.set(attemptId, reply);
+    await outbox.markSent(attemptId, reply);
+    unrecorded.delete(attemptId);
+    await deps.comments.saveMany([reply]);
+    await outbox.markCompleted(attemptId);
+    return reply;
+  }
+
+  /** Finishes an earlier attempt without publishing. `null` means it may be tried again. */
+  async function resume(
+    userId: string,
+    attempt: ReplyAttempt,
+    request: ReplyRequest,
+  ): Promise<UnifiedComment | null> {
+    if (
+      attempt.postId !== request.postId ||
+      attempt.connectedAccountId !== request.connectedAccountId ||
+      attempt.parentCommentId !== request.parentCommentId ||
+      attempt.body !== request.body
+    ) {
+      throw new ConflictError('This idempotency key was already used for a different reply');
+    }
+    if (attempt.status === 'failed') return null;
+    if (attempt.status === 'completed' && attempt.reply) {
+      return (await deps.comments.find(userId, attempt.reply.id)) ?? attempt.reply;
+    }
+    const reply = attempt.reply ?? unrecorded.get(attempt.id);
+    if (reply) return record(attempt.id, reply);
+    const post = await deps.posts.find(userId, attempt.postId);
+    if (!post) throw new NotFoundError('post', attempt.postId);
+    throw new ReplyOutcomeUnknownError(post);
+  }
+
   return {
     async listComments(input) {
       const { userId, postId, limit, cursor } = parseInput(listCommentsInputSchema, input);
@@ -58,10 +112,18 @@ export function createCommentService(deps: {
     },
 
     async replyToPost(input) {
-      const { userId, connectedAccountId, postId, parentCommentId, body } = parseInput(
-        replyInputSchema,
-        input,
-      );
+      const {
+        userId,
+        idempotencyKey = crypto.randomUUID(),
+        ...fields
+      } = parseInput(replyInputSchema, input);
+      const request: ReplyRequest = { ...fields, parentCommentId: fields.parentCommentId ?? null };
+      const { connectedAccountId, postId, parentCommentId, body } = request;
+
+      const earlier = await outbox.find(userId, idempotencyKey);
+      const settled = earlier && (await resume(userId, earlier, request));
+      if (settled) return settled;
+
       const [account, post, parentComment] = await Promise.all([
         deps.accounts.find(userId, connectedAccountId),
         deps.posts.find(userId, postId),
@@ -74,11 +136,28 @@ export function createCommentService(deps: {
       }
       assertCanReply(account, post);
 
-      const reply = await deps.adapters
-        .get(post.platform)
-        .postReply(account, { post, parentComment, body });
-      await deps.comments.save(reply);
-      return reply;
+      const adapter = deps.adapters.get(post.platform);
+
+      // From here until the outcome is recorded, the attempt is `pending` and any
+      // retry is refused. That includes a crash of this process.
+      const attemptId = await outbox.claim(userId, idempotencyKey, request);
+      if (!attemptId) throw new ReplyOutcomeUnknownError(post);
+      let reply: UnifiedComment;
+      try {
+        reply = await adapter.postReply(account, { post, parentComment, body });
+      } catch (error) {
+        const isDefinite =
+          error instanceof DomainError && !(error instanceof ReplyOutcomeUnknownError);
+        if (!isDefinite) {
+          throw error instanceof ReplyOutcomeUnknownError
+            ? error
+            : new ReplyOutcomeUnknownError(post, { cause: error });
+        }
+        await outbox.markFailed(attemptId, error.code);
+        if (error instanceof AuthExpiredError) await deps.accounts.setStatus(account.id, 'expired');
+        throw error;
+      }
+      return record(attemptId, reply);
     },
   };
 }

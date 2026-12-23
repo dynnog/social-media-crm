@@ -1,16 +1,17 @@
-/** Runs the API locally, on mock adapters. Start it with `pnpm dev`. */
+/** Runs the API locally, on mock adapters unless ADAPTER_MODE=live. Start it with `pnpm dev`. */
 import { createServer } from 'node:net';
-import { createAdapterRegistry, MockMetaAdapter, MockXAdapter } from '@social-crm/core';
+import { createFetchClient, VaultError } from '@social-crm/core';
 import {
   createDatabase,
   createRepositories,
+  ensureLocalUser,
   openLocalDatabase,
   SEED_USER_ID,
   seedDatabase,
   type DatabaseConnection,
 } from '@social-crm/db';
-import { readConfig, type Config } from './config.js';
-import { createServices } from './index.js';
+import { ConfigError, readConfig, type Config } from './config.js';
+import { createRuntime } from './runtime.js';
 import { buildServer } from './server.js';
 
 // There is no login yet, so never listen on a network interface.
@@ -25,26 +26,48 @@ function assertPortFree(port: number): Promise<void> {
   });
 }
 
-async function openDatabase(database: Config['database']): Promise<DatabaseConnection> {
-  if (database.kind === 'postgres') return createDatabase(database.url);
-  const connection = await openLocalDatabase(database.dataDir);
-  await seedDatabase(connection.db);
+async function openDatabase({ database, platforms }: Config): Promise<DatabaseConnection> {
+  const connection =
+    database.kind === 'postgres'
+      ? createDatabase(database.url)
+      : await openLocalDatabase(database.dataDir);
+  // Demo data is only for the mock platforms, and only in the built-in database.
+  if (platforms.mode === 'live') await ensureLocalUser(connection.db);
+  else if (database.kind === 'pglite') await seedDatabase(connection.db);
   return connection;
 }
 
-const config = readConfig(process.env);
-await assertPortFree(config.port);
-const { db, close } = await openDatabase(config.database);
+function loadConfig(): Config {
+  try {
+    return readConfig(process.env);
+  } catch (error) {
+    if (!(error instanceof ConfigError || error instanceof VaultError)) throw error;
+    console.error(`Can't start the API: ${error.message}`);
+    process.exit(1);
+  }
+}
 
-const now = () => new Date();
+/** Hosts of login callbacks that arrive through a tunnel instead of localhost. */
+const callbackHostsOf = ({ platforms }: Config): string[] =>
+  platforms.mode === 'live'
+    ? Object.values(platforms.oauth).map((client) => new URL(client.redirectUri).hostname)
+    : [];
+
+const config = loadConfig();
+await assertPortFree(config.port);
+const { db, close } = await openDatabase(config);
+
 const app = await buildServer({
-  services: createServices({
+  services: createRuntime({
+    config,
     repositories: createRepositories(db),
-    adapters: createAdapterRegistry([new MockMetaAdapter({ now }), new MockXAdapter({ now })]),
+    http: createFetchClient(),
+    reportError: (error) => app.log.error({ err: error }, 'Sync failed'),
   }),
   userId: SEED_USER_ID,
   allowedOrigins: config.allowedOrigins,
-  logger: { level: 'warn' },
+  callbackHosts: callbackHostsOf(config),
+  log: process.stdout,
 });
 app.addHook('onClose', close);
 
@@ -63,4 +86,6 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
 await app.listen({ port: config.port, host: HOST });
 const source =
   config.database.kind === 'pglite' ? `PGlite in ${config.database.dataDir}` : 'DATABASE_URL';
-console.log(`API ready at http://${HOST}:${config.port} (database: ${source})`);
+console.log(
+  `API ready at http://${HOST}:${config.port} (${config.platforms.mode} mode, database: ${source})`,
+);

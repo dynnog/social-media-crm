@@ -2,16 +2,23 @@ import {
   manualReplyUrl,
   replyCapabilityFor,
   stableId,
+  type AccountOverview,
+  type Capabilities,
   type CommentThread,
   type ConnectedAccount,
   type FeedPost,
   type FeedSourceType,
   type Platform,
+  type SyncReport,
   type UnifiedComment,
 } from '@social-crm/core';
 import { vi } from 'vitest';
 
-export const makeAccount = (platform: Platform, handle: string): ConnectedAccount => ({
+export const makeAccount = (
+  platform: Platform,
+  handle: string,
+  overrides: Partial<AccountOverview> = {},
+): AccountOverview => ({
   id: stableId('account', platform, handle),
   userId: stableId('user', 'test'),
   platform,
@@ -20,6 +27,8 @@ export const makeAccount = (platform: Platform, handle: string): ConnectedAccoun
   displayName: `${handle} account`,
   status: 'active',
   tokenExpiresAt: null,
+  lastSync: null,
+  ...overrides,
 });
 
 export function makePost(
@@ -65,20 +74,50 @@ export const makeComment = (
   ...overrides,
 });
 
+const MOCK_CAPABILITIES: Capabilities = {
+  adapterMode: 'mock',
+  oauthEnabled: { meta: false, threads: false, x: false },
+};
+
+export function makeReport(accounts: Partial<SyncReport['accounts'][number]>[]): SyncReport {
+  const results = accounts.map((account) => ({
+    connectedAccountId: stableId('account', 'none'),
+    status: 'ok' as const,
+    newPosts: 0,
+    newComments: 0,
+    message: null,
+    ...account,
+  }));
+  return {
+    accounts: results,
+    newPosts: results.reduce((sum, result) => sum + result.newPosts, 0),
+    newComments: results.reduce((sum, result) => sum + result.newComments, 0),
+    budgetLimited: results.some((result) => result.status === 'budget_limited'),
+  };
+}
+
 type Handler = () => Response | Promise<Response>;
 
 /** An in-memory stand-in for `apps/api`, installed as `fetch`. */
 export function installFakeApi(data: {
-  accounts: ConnectedAccount[];
+  accounts: AccountOverview[];
   posts: FeedPost[];
   comments?: UnifiedComment[];
+  capabilities?: Capabilities;
 }) {
   const comments = [...(data.comments ?? [])];
-  const requests: { method: string; url: URL; body: unknown }[] = [];
+  const requests: { method: string; url: URL; body: unknown; headers: Headers }[] = [];
   const overrides: { path: RegExp; handler: Handler }[] = [];
 
   const respond = (url: URL, method: string, body: unknown): Response => {
     if (url.pathname === '/api/accounts') return Response.json({ items: data.accounts });
+
+    if (url.pathname === '/api/config/capabilities') {
+      return Response.json(data.capabilities ?? MOCK_CAPABILITIES);
+    }
+    if (url.pathname === '/api/sync') {
+      return Response.json(makeReport(data.accounts.map(({ id }) => ({ connectedAccountId: id }))));
+    }
 
     if (url.pathname === '/api/feed') {
       const matches = (['platform', 'connectedAccountId', 'feedSourceType'] as const).reduce(
@@ -125,7 +164,7 @@ export function installFakeApi(data: {
     const url = new URL(input);
     const method = init.method ?? 'GET';
     const body: unknown = typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
-    requests.push({ method, url, body });
+    requests.push({ method, url, body, headers: new Headers(init.headers) });
     const override = overrides.find(({ path }) => path.test(url.pathname));
     return override ? override.handler() : respond(url, method, body);
   });

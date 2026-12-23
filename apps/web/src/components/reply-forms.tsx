@@ -2,17 +2,43 @@ import { manualReplyUrl, type ConnectedAccount, type FeedPost } from '@social-cr
 import { useState } from 'react';
 import { ApiError } from '../lib/api-client';
 import { PLATFORM_LABELS } from '../lib/labels';
-import { useReply } from '../lib/queries';
+import { createDraft, useReply, type Draft } from '../lib/queries';
 import { Button, PRIMARY_BUTTON } from './ui';
 
 const TEXTAREA =
   'mt-2 block w-full resize-y rounded-lg border border-line bg-canvas p-3 text-base sm:text-sm';
 
 function describeFailure(error: Error): string {
-  // Without an answer there is no way to tell whether the reply went out.
-  return error instanceof ApiError && error.code === 'UNREACHABLE'
-    ? "Couldn't reach the API, so your reply may not have been sent. Check the comments before trying again."
+  // Our own API failed or did not answer. It knows from the key what was already posted.
+  const isUnconfirmed =
+    error instanceof ApiError && (error.code === 'UNREACHABLE' || error.code === 'INTERNAL');
+  return isUnconfirmed
+    ? "Couldn't confirm your reply. Send it again to check: it won't be posted twice."
     : `Your reply wasn't sent. ${error.message}`;
+}
+
+/** The platform never answered, so only the user can tell whether the reply is there. */
+function UnknownOutcome({ post, onSendAgain }: { post: FeedPost; onSendAgain: () => void }) {
+  const platform = PLATFORM_LABELS[post.platform];
+  return (
+    <div role="alert" className="mb-3 rounded-lg border border-danger p-3 text-sm">
+      <p className="text-danger">
+        It isn't clear whether {platform} posted your reply. Check the post first, so you don't
+        reply twice.
+      </p>
+      <div className="mt-2 flex flex-wrap items-center gap-3">
+        <a
+          href={post.externalUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="font-semibold underline underline-offset-4"
+        >
+          Check on {platform}
+        </a>
+        <Button onClick={onSendAgain}>It isn't there, send again</Button>
+      </div>
+    </div>
+  );
 }
 
 export function InlineReply({
@@ -23,8 +49,8 @@ export function InlineReply({
 }: {
   post: FeedPost;
   account: ConnectedAccount | undefined;
-  draft: string;
-  onDraftChange: (draft: string) => void;
+  draft: Draft;
+  onDraftChange: (text: string) => void;
 }) {
   const reply = useReply(post, () => onDraftChange(''));
   const platform = PLATFORM_LABELS[post.platform];
@@ -38,15 +64,20 @@ export function InlineReply({
     );
   }
 
-  const canSend = draft.trim() !== '' && !reply.isPending;
+  const canSend = draft.text.trim() !== '' && !reply.isPending;
+  const isUnknown = reply.error instanceof ApiError && reply.error.code === 'REPLY_OUTCOME_UNKNOWN';
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        if (canSend) reply.mutate(draft.trim());
+        if (canSend) reply.mutate(draft);
       }}
     >
-      {reply.isError && (
+      {isUnknown && (
+        // A new key makes this a new reply, which is what the user has just confirmed.
+        <UnknownOutcome post={post} onSendAgain={() => reply.mutate(createDraft(draft.text))} />
+      )}
+      {reply.isError && !isUnknown && (
         <p role="alert" className="mb-3 rounded-lg border border-danger p-3 text-sm text-danger">
           {describeFailure(reply.error)}
         </p>
@@ -57,7 +88,7 @@ export function InlineReply({
       <textarea
         id="reply"
         rows={3}
-        value={draft}
+        value={draft.text}
         // Read-only while sending, so nothing typed meanwhile is cleared on success.
         readOnly={reply.isPending}
         onChange={(event) => {
@@ -85,7 +116,7 @@ export function ManualReply({
 }: {
   post: FeedPost;
   draft: string;
-  onDraftChange: (draft: string) => void;
+  onDraftChange: (text: string) => void;
 }) {
   const [copyResult, setCopyResult] = useState('');
   const platform = PLATFORM_LABELS[post.platform];

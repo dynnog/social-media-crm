@@ -1,4 +1,4 @@
-import type { Platform } from './types.js';
+import { PLATFORM_LABELS, type Platform } from './types.js';
 
 /** Base of every expected failure. `code` is stable; clients map on it, not on messages. */
 export abstract class DomainError extends Error {
@@ -45,6 +45,6 @@ export class PlatformMismatchError extends DomainError {
     readonly accountPlatform: Platform,
     readonly expected: readonly Platform[],
   ) {
-    super(`A ${accountPlatform} account cannot be used here; expected ${expected.join(' or ')}`);
+    super(`This ${PLATFORM_LABELS[accountPlatform]} account cannot be used here; expected ${expected.map((platform) => PLATFORM_LABELS[platform]).join(' or ')}`);
   }
 }

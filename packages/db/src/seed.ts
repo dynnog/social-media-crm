@@ -75,7 +75,7 @@ const SEED_CONTACTS: readonly {
     key: 'northlight',
     displayName: 'Northlight Studio',
     notes: 'Potential sponsor.',
-    tags: ['brand'],
+    tags: ['brand', 'watchlist'],
     handles: [{ platform: 'instagram', handle: 'northlight.studio' }],
   },
 ];
@@ -89,6 +89,14 @@ async function collect<T>(fetchPage: (cursor: string | null) => Promise<Page<T>>
     cursor = page.nextCursor;
   } while (cursor !== null);
   return items;
+}
+
+/** The one user this installation has until there is a login. */
+export async function ensureLocalUser(db: CrmDatabase): Promise<void> {
+  await db
+    .insert(users)
+    .values({ id: SEED_USER_ID, email: 'demo@example.com', displayName: 'Demo Creator' })
+    .onConflictDoNothing();
 }
 
 /**
@@ -106,12 +114,13 @@ export async function seedDatabase(db: CrmDatabase): Promise<void> {
   for (const source of accounts) {
     const adapter = adapters.get(source.platform);
     for (const sourceType of FEED_SOURCE_TYPES) {
-      const fetched = await collect((cursor) =>
-        adapter.fetchPosts(source, { sourceType, cursor, limit: 100 }),
-      );
+      const fetched = await collect(async (cursor) => {
+        const page = await adapter.fetchPosts(source, { sourceType, cursor, limit: 100 });
+        metrics.push(...page.metrics);
+        return page;
+      });
       for (const post of fetched) {
         posts.push(post);
-        metrics.push(await adapter.fetchPostMetrics(source, post));
         comments.push(
           ...(await collect((cursor) =>
             adapter.fetchComments(source, post, { cursor, limit: 100 }),
@@ -123,10 +132,7 @@ export async function seedDatabase(db: CrmDatabase): Promise<void> {
 
   const seededAt = new Date(MOCK_NOW);
   await db.transaction(async (tx) => {
-    await tx
-      .insert(users)
-      .values({ id: SEED_USER_ID, email: 'demo@example.com', displayName: 'Demo Creator' })
-      .onConflictDoNothing();
+    await ensureLocalUser(tx);
     await tx
       .insert(connectedAccounts)
       .values(accounts.map((row) => ({ ...row, tokenExpiresAt: null })))

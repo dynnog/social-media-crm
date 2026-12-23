@@ -1,13 +1,16 @@
 import {
   ConflictError,
+  type AccountOverview,
   type ConnectedAccount,
   type CrmContact,
   type CrmContactHandle,
   type CursorPosition,
   type FeedPost,
   type Repositories,
+  type StoredCredentials,
   type UnifiedComment,
   type UnifiedPost,
+  type UsageDay,
 } from '@social-crm/core';
 import {
   and,
@@ -17,6 +20,7 @@ import {
   eq,
   getTableColumns,
   inArray,
+  lt,
   sql,
   type InferSelectModel,
   type SQL,
@@ -24,13 +28,28 @@ import {
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import type { CrmDatabase } from './client.js';
 import {
+  apiUsageLedger,
   connectedAccounts,
   crmContactHandles,
   crmContacts,
   metricSnapshots,
+  oauthStates,
+  replyOutbox,
+  syncStates,
   unifiedComments,
   unifiedPosts,
 } from './schema.js';
+
+/** Contacts with this tag have their posts pulled into the watchlist. */
+const WATCHLIST_TAG = 'watchlist';
+
+/** In an upsert, Postgres leaves `xmax` at 0 only for rows it inserted. */
+const wasInserted = sql<boolean>`(xmax = 0)`;
+
+/** An upsert cannot touch the same row twice, so repeated items keep the last one. */
+const uniqueById = <T extends { id: string }>(items: readonly T[]): T[] => [
+  ...new Map(items.map((item) => [item.id, item])).values(),
+];
 
 /** Row comparison against a cursor; matches the `(timestamp, id)` sort order and indexes. */
 function beyond(
@@ -56,6 +75,12 @@ function toAccount(row: InferSelectModel<typeof connectedAccounts>): ConnectedAc
   };
 }
 
+const toCredentialColumns = (credentials: StoredCredentials) => ({
+  encryptedAccessToken: credentials.encryptedAccessToken,
+  encryptedRefreshToken: credentials.encryptedRefreshToken,
+  tokenExpiresAt: credentials.tokenExpiresAt ? new Date(credentials.tokenExpiresAt) : null,
+});
+
 function toPost(row: InferSelectModel<typeof unifiedPosts>): UnifiedPost {
   const { createdAt: _createdAt, publishedAt, ...post } = row;
   return { ...post, publishedAt: publishedAt.toISOString() };
@@ -76,6 +101,13 @@ function isUniqueViolation(error: unknown): boolean {
   }
   return false;
 }
+
+const isDay = ({ userId, platform, day }: UsageDay) =>
+  and(
+    eq(apiUsageLedger.userId, userId),
+    eq(apiUsageLedger.platform, platform),
+    eq(apiUsageLedger.usageDate, day),
+  );
 
 export function createRepositories(db: CrmDatabase): Repositories {
   const selectComments = () =>
@@ -150,11 +182,65 @@ export function createRepositories(db: CrmDatabase): Repositories {
     accounts: {
       async list(userId) {
         const rows = await db
-          .select()
+          .select({ account: connectedAccounts, sync: syncStates })
           .from(connectedAccounts)
+          .leftJoin(syncStates, eq(syncStates.connectedAccountId, connectedAccounts.id))
           .where(eq(connectedAccounts.userId, userId))
           .orderBy(asc(connectedAccounts.platform), asc(connectedAccounts.handle));
-        return rows.map(toAccount);
+        return rows.map(
+          ({ account, sync }): AccountOverview => ({
+            ...toAccount(account),
+            lastSync: sync && { at: sync.lastSyncedAt.toISOString(), status: sync.status },
+          }),
+        );
+      },
+
+      async findCredentials(accountId) {
+        const [row] = await db
+          .select()
+          .from(connectedAccounts)
+          .where(eq(connectedAccounts.id, accountId));
+        if (!row?.encryptedAccessToken) return null;
+        return {
+          encryptedAccessToken: row.encryptedAccessToken,
+          encryptedRefreshToken: row.encryptedRefreshToken,
+          tokenExpiresAt: row.tokenExpiresAt?.toISOString() ?? null,
+        };
+      },
+
+      async saveCredentials(accountId, credentials) {
+        await db
+          .update(connectedAccounts)
+          .set(toCredentialColumns(credentials))
+          .where(eq(connectedAccounts.id, accountId));
+      },
+
+      async setStatus(accountId, status) {
+        await db
+          .update(connectedAccounts)
+          .set({ status })
+          .where(eq(connectedAccounts.id, accountId));
+      },
+
+      async connect({ handle, displayName, ...account }, credentials) {
+        const columns = {
+          handle,
+          displayName,
+          status: 'active' as const,
+          ...toCredentialColumns(credentials),
+        };
+        const saved = await db
+          .insert(connectedAccounts)
+          .values({ ...account, ...columns })
+          .onConflictDoUpdate({
+            target: [connectedAccounts.platform, connectedAccounts.platformAccountId],
+            set: columns,
+            setWhere: eq(connectedAccounts.userId, account.userId),
+          })
+          .returning({ id: connectedAccounts.id });
+        if (saved.length === 0) {
+          throw new ConflictError('Another user has already connected this account');
+        }
       },
 
       async find(userId, accountId) {
@@ -199,6 +285,60 @@ export function createRepositories(db: CrmDatabase): Repositories {
           .limit(query.limit);
         return withEngagement(rows.map(toPost));
       },
+
+      async saveMany(posts) {
+        if (posts.length === 0) return 0;
+        // Declared in order of closeness, so the smaller source is the closer one.
+        const isCloser = sql`excluded.feed_source_type <= ${unifiedPosts.feedSourceType}`;
+        const closer = (column: PgColumn, name: string) =>
+          sql`case when ${isCloser} then excluded.${sql.identifier(name)} else ${column} end`;
+        const rows = await db
+          .insert(unifiedPosts)
+          .values(
+            uniqueById(posts).map((post) => ({ ...post, publishedAt: new Date(post.publishedAt) })),
+          )
+          .onConflictDoUpdate({
+            target: [unifiedPosts.connectedAccountId, unifiedPosts.platformPostId],
+            set: {
+              feedSourceType: closer(unifiedPosts.feedSourceType, 'feed_source_type'),
+              replyCapability: closer(unifiedPosts.replyCapability, 'reply_capability'),
+              externalUrl: sql`excluded.external_url`,
+              mediaType: sql`excluded.media_type`,
+              mediaUrls: sql`excluded.media_urls`,
+              title: sql`excluded.title`,
+              body: sql`excluded.body`,
+              authorHandle: sql`excluded.author_handle`,
+              authorDisplayName: sql`excluded.author_display_name`,
+            },
+          })
+          .returning({ isNew: wasInserted });
+        return rows.filter((row) => row.isNew).length;
+      },
+
+      async saveMetrics(metrics) {
+        if (metrics.length === 0) return;
+        await db
+          .insert(metricSnapshots)
+          .values(
+            uniqueById(metrics).map((row) => ({ ...row, capturedAt: new Date(row.capturedAt) })),
+          )
+          .onConflictDoNothing();
+      },
+
+      async latestCommentCounts(postIds) {
+        if (postIds.length === 0) return new Map();
+        const rows = await db
+          .selectDistinctOn([metricSnapshots.postId], {
+            postId: metricSnapshots.postId,
+            comments: metricSnapshots.comments,
+          })
+          .from(metricSnapshots)
+          .where(inArray(metricSnapshots.postId, [...postIds]))
+          .orderBy(metricSnapshots.postId, desc(metricSnapshots.capturedAt));
+        return new Map(
+          rows.flatMap(({ postId, comments }) => (postId ? [[postId, comments] as const] : [])),
+        );
+      },
     },
 
     comments: {
@@ -227,15 +367,41 @@ export function createRepositories(db: CrmDatabase): Repositories {
         return rows.map(toComment);
       },
 
-      async save(comment) {
-        const { platform: _platform, publishedAt, ...row } = comment;
-        await db
+      async saveMany(comments) {
+        if (comments.length === 0) return 0;
+        const batch = uniqueById(comments);
+        const known = new Set(batch.map((comment) => comment.id));
+        const missing = batch.flatMap(({ parentCommentId }) =>
+          parentCommentId && !known.has(parentCommentId) ? [parentCommentId] : [],
+        );
+        if (missing.length > 0) {
+          const stored = await db
+            .select({ id: unifiedComments.id })
+            .from(unifiedComments)
+            .where(inArray(unifiedComments.id, missing));
+          for (const { id } of stored) known.add(id);
+        }
+        const rows = await db
           .insert(unifiedComments)
-          .values({ ...row, publishedAt: new Date(publishedAt) })
+          .values(
+            batch.map(({ platform: _platform, publishedAt, parentCommentId, ...comment }) => ({
+              ...comment,
+              parentCommentId: parentCommentId && known.has(parentCommentId) ? parentCommentId : null,
+              publishedAt: new Date(publishedAt),
+            })),
+          )
           .onConflictDoUpdate({
             target: [unifiedComments.postId, unifiedComments.platformCommentId],
-            set: { body: row.body, authorDisplayName: row.authorDisplayName },
-          });
+            set: {
+              body: sql`excluded.body`,
+              authorHandle: sql`excluded.author_handle`,
+              authorDisplayName: sql`excluded.author_display_name`,
+              publishedAt: sql`excluded.published_at`,
+              parentCommentId: sql`coalesce(excluded.parent_comment_id, ${unifiedComments.parentCommentId})`,
+            },
+          })
+          .returning({ isNew: wasInserted });
+        return rows.filter((row) => row.isNew).length;
       },
     },
 
@@ -298,6 +464,150 @@ export function createRepositories(db: CrmDatabase): Repositories {
           .orderBy(desc(crmContacts.createdAt), desc(crmContacts.id))
           .limit(query.limit);
         return withHandles(rows);
+      },
+
+      async listWatchedHandles(userId, platform) {
+        const rows = await db
+          .select({ handle: crmContactHandles.handle })
+          .from(crmContactHandles)
+          .innerJoin(crmContacts, eq(crmContacts.id, crmContactHandles.contactId))
+          .where(
+            and(
+              eq(crmContactHandles.userId, userId),
+              eq(crmContactHandles.platform, platform),
+              sql`${WATCHLIST_TAG} = any(${crmContacts.tags})`,
+            ),
+          )
+          .orderBy(asc(crmContactHandles.handle));
+        return rows.map((row) => row.handle);
+      },
+    },
+
+    outbox: {
+      async find(userId, idempotencyKey) {
+        const [row] = await db
+          .select()
+          .from(replyOutbox)
+          .where(
+            and(eq(replyOutbox.userId, userId), eq(replyOutbox.idempotencyKey, idempotencyKey)),
+          );
+        if (!row) return null;
+        const { id, status, reply, connectedAccountId, postId, parentCommentId, body } = row;
+        return { id, status, reply, connectedAccountId, postId, parentCommentId, body };
+      },
+
+      async claim(userId, idempotencyKey, request) {
+        const [row] = await db
+          .insert(replyOutbox)
+          .values({ userId, idempotencyKey, ...request })
+          .onConflictDoUpdate({
+            target: [replyOutbox.userId, replyOutbox.idempotencyKey],
+            set: { status: 'pending', errorCode: null, updatedAt: sql`now()` },
+            setWhere: eq(replyOutbox.status, 'failed'),
+          })
+          .returning({ id: replyOutbox.id });
+        return row?.id ?? null;
+      },
+
+      async markSent(id, reply) {
+        await db
+          .update(replyOutbox)
+          .set({
+            status: 'sent_upstream',
+            reply,
+            platformCommentId: reply.platformCommentId,
+            updatedAt: sql`now()`,
+          })
+          .where(eq(replyOutbox.id, id));
+      },
+
+      async markCompleted(id) {
+        await db
+          .update(replyOutbox)
+          .set({ status: 'completed', updatedAt: sql`now()` })
+          .where(eq(replyOutbox.id, id));
+      },
+
+      async markFailed(id, errorCode) {
+        await db
+          .update(replyOutbox)
+          .set({ status: 'failed', errorCode, updatedAt: sql`now()` })
+          .where(eq(replyOutbox.id, id));
+      },
+    },
+
+    oauthStates: {
+      async save({ expiresAt, ...login }, now) {
+        await db.delete(oauthStates).where(lt(oauthStates.expiresAt, new Date(now)));
+        await db.insert(oauthStates).values({ ...login, expiresAt: new Date(expiresAt) });
+      },
+
+      async take(stateHash) {
+        const [row] = await db
+          .delete(oauthStates)
+          .where(eq(oauthStates.stateHash, stateHash))
+          .returning();
+        if (!row) return null;
+        const { createdAt: _createdAt, expiresAt, ...login } = row;
+        return { ...login, expiresAt: expiresAt.toISOString() };
+      },
+    },
+
+    usage: {
+      async reserve(day, wanted, minimum, cap) {
+        await db
+          .insert(apiUsageLedger)
+          .values({ userId: day.userId, platform: day.platform, usageDate: day.day })
+          .onConflictDoNothing();
+        return db.transaction(async (tx) => {
+          // Locked, so that two reservations cannot both see the same remainder.
+          const [row] = await tx
+            .select({ reads: apiUsageLedger.reads })
+            .from(apiUsageLedger)
+            .where(isDay(day))
+            .for('update');
+          const granted = Math.min(wanted, cap - (row?.reads ?? 0));
+          if (granted < minimum || granted <= 0) return null;
+          await tx
+            .update(apiUsageLedger)
+            .set({ reads: sql`${apiUsageLedger.reads} + ${granted}` })
+            .where(isDay(day));
+          return granted;
+        });
+      },
+
+      async release(day, reads) {
+        if (reads <= 0) return;
+        await db
+          .update(apiUsageLedger)
+          .set({ reads: sql`greatest(${apiUsageLedger.reads} - ${reads}, 0)` })
+          .where(isDay(day));
+      },
+
+      async get(day) {
+        const [row] = await db
+          .select({ reads: apiUsageLedger.reads })
+          .from(apiUsageLedger)
+          .where(isDay(day));
+        return row?.reads ?? 0;
+      },
+    },
+
+    syncStates: {
+      async find(accountId) {
+        const [row] = await db
+          .select({ newestPostIds: syncStates.newestPostIds })
+          .from(syncStates)
+          .where(eq(syncStates.connectedAccountId, accountId));
+        return row ?? null;
+      },
+
+      async save(accountId, { at, ...state }) {
+        const columns = { ...state, lastSyncedAt: new Date(at) };
+        await db
+          .insert(syncStates)
+          .values({ connectedAccountId: accountId, ...columns })
+          .onConflictDoUpdate({ target: syncStates.connectedAccountId, set: columns });
       },
     },
   };

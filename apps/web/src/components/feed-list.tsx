@@ -7,11 +7,13 @@ import { Button, ErrorState } from './ui';
 export function FeedList({
   feed,
   accounts,
+  isFiltered,
   onOpenComments,
   onResetFilters,
 }: {
   feed: ReturnType<typeof useFeed> & { data: object };
   accounts: ConnectedAccount[];
+  isFiltered: boolean;
   onOpenComments: (post: FeedPost) => void;
   onResetFilters: () => void;
 }) {
@@ -33,6 +35,18 @@ export function FeedList({
   }, [canAutoLoad, fetchNextPage]);
 
   const posts = feed.data.pages.flatMap((page) => page.items);
+  if (posts.length === 0 && !isFiltered) {
+    return (
+      <div className="rounded-xl border border-line bg-surface p-8 text-center">
+        <p className="font-semibold">No posts yet</p>
+        <p className="mt-1 text-sm text-muted">
+          {accounts.length === 0
+            ? 'Connect an account above, then sync to load its posts.'
+            : 'Sync to load posts from your accounts.'}
+        </p>
+      </div>
+    );
+  }
   if (posts.length === 0) {
     return (
       <div className="rounded-xl border border-line bg-surface p-8 text-center">

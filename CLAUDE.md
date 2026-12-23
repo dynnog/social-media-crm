@@ -8,8 +8,10 @@ their social accounts, with AI briefings and an MCP server planned. Personal use
 - **Official APIs only.** No scraping, browser automation (Playwright, Puppeteer), or
   cookie/session wrappers, even as a fallback.
 - **No plaintext secrets.** Tokens are stored only as ciphertext in the `encrypted_*` columns.
-  Encryption must exist before anything writes them. Never commit `.env`. Never return tokens
-  from a service: `ConnectedAccount` leaves them out on purpose.
+  Only `credential-store.ts` turns them into plaintext, through the `TokenVault`. Never commit
+  `.env`. Never return tokens from a service: `ConnectedAccount` leaves them out on purpose.
+  Never put a URL, request or response body in an error or log: Meta puts tokens in URLs. Pass
+  upstream text through `redactSecrets()`.
 - **Owner approval is required** to push, merge, deploy, publish, or change production systems
   or existing user data.
 - **Strict TypeScript.** No `any`, no `@ts-ignore` / `@ts-expect-error`, no disabled lint rules.
@@ -19,17 +21,17 @@ their social accounts, with AI briefings and an MCP server planned. Personal use
 
 | Path | Contents | May import |
 | --- | --- | --- |
-| `packages/core` | Domain types, Zod schemas, errors, reply policy, `PlatformAdapter`, repository ports, mock adapters. Runs anywhere: no Node APIs. | nothing internal |
+| `packages/core` | Domain types, Zod schemas, errors, reply policy, token vault, OAuth logins, `PlatformAdapter`, repository ports, mock and live adapters. Runs anywhere: web APIs such as `fetch` and `crypto.subtle` only, no Node APIs. | nothing internal |
 | `packages/db` | Drizzle schema, migrations, Postgres and PGlite clients, repository implementations, seed | `core` |
-| `apps/api` | Business logic in `src/services`; Fastify server in `src/server.ts`; local entry point `src/dev.ts` | `core` (`db` only in `dev.ts` and tests) |
-| `apps/web` | Next.js app: feed, filters, comment drawer. Talks to `apps/api` over HTTP. | `core` |
+| `apps/api` | Business logic in `src/services`; `src/runtime.ts` builds the services from the config; Fastify server in `src/server.ts`; local entry point `src/dev.ts` | `core` (`db` only in `dev.ts` and tests) |
+| `apps/web` | Next.js app: feed, filters, comment drawer, accounts and sync. Talks to `apps/api` over HTTP. | `core` |
 
 Planned, not started: `apps/desktop` (Tauri), `apps/mobile` (Expo), `apps/mcp`. Clients use the
-HTTP API or call `createServices()` from `apps/api`; none reimplement its logic.
+HTTP API or call `createRuntime()` from `apps/api`; none reimplement its logic.
 
 **Route handlers hold no logic.** They turn a request into service input, call one service method
 and return the result. Rules, pagination and ownership checks belong in `src/services`, so MCP
-gets them too. `src/index.ts` must not import Fastify.
+gets them too. `src/index.ts` and `src/runtime.ts` must not import Fastify.
 
 ## Commands
 
@@ -59,6 +61,37 @@ The web app uses the built output of `packages/core`, so restart `pnpm dev` afte
 
 Run one package's tests with `pnpm --filter @social-crm/db test`.
 
+## Mock and live mode
+
+`ADAPTER_MODE` is `mock` unless set to `live`, even if credentials are present. Mock mode needs no
+configuration and publishes nothing. Live mode refuses to start without `TOKEN_ENCRYPTION_KEY` and
+uses its own database, `.data/pglite-live`. All settings are described in `.env.example`.
+
+- **Tests never call a real platform.** Live adapters and logins take an `HttpClient`; tests pass
+  `fakeHttp` from `packages/core/test/support`.
+- **The feed reads only the database.** `SyncService` is the only thing that reads from platforms.
+- **X reads cost money.** Every X read must reserve from the `ReadBudget` first. The limits are
+  `X_MAX_READS_PER_SYNC` (100) and `X_MAX_READS_PER_DAY` (200, UTC), counted in
+  `api_usage_ledger`. Reaching one ends the sync with `budgetLimited: true`, not an error.
+- **Watchlist:** contacts tagged `watchlist` are the accounts whose posts are read.
+- **Logins:** `meta` (Instagram and Facebook), `threads` and `x` have separate app credentials.
+
+## Replies are never posted twice
+
+A reply is public and cannot be taken back, so `replyToPost` records each one in `reply_outbox`
+under an idempotency key before sending it.
+
+| Status | Meaning | A retry with the same key |
+| --- | --- | --- |
+| `pending` | Sent, result unknown | Refused with `ReplyOutcomeUnknownError` |
+| `sent_upstream` | Published, not stored here yet | Stores it, does not send |
+| `completed` | Published and stored | Returns it |
+| `failed` | Definitely not published | Sends it |
+
+In an adapter's `postReply`, any error after which the reply might be public (timeout, 5xx,
+unreadable success) must be a `ReplyOutcomeUnknownError`. Every other `DomainError` promises that
+nothing was published.
+
 ## Conventions
 
 - **Naming:** camelCase in TypeScript, snake_case in SQL (`feedSourceType` ↔ `feed_source_type`).
@@ -71,7 +104,8 @@ Run one package's tests with `pnpm --filter @social-crm/db test`.
 - **Errors:** expected failures extend `DomainError` and have a stable `code`.
   `apps/api/src/http-errors.ts` is the only place that maps them to HTTP statuses.
 - **No login yet:** the API acts as the seeded user, so both servers listen on localhost only.
-  Do not expose them before authentication exists.
+  Do not expose them before authentication exists. The API also refuses other `Host` names, except
+  for login callbacks, and POSTs from other origins.
 - **Services** take plain JSON, validate it with a Zod schema from `core`, and return plain JSON.
 - **User isolation:** every repository lookup takes `userId`. Another user's record is reported as
   not found.
@@ -98,5 +132,6 @@ Run one package's tests with `pnpm --filter @social-crm/db test`.
   `https://x.com/intent/tweet` link, which can carry a draft. Other platforms' links cannot.
 - Replies are sent from the post's own `connectedAccountId`. The web app offers no other choice.
 - `youtube` and `twitch` are valid `Platform` values with no adapter yet.
-- **To add a platform:** implement `PlatformAdapter`, register it with `createAdapterRegistry`,
-  and add contract tests like `packages/core/test/mock-x.adapter.test.ts`.
+- **Facebook** has no watchlist: reading other Pages needs a permission Meta reviews separately.
+- **To add a platform:** implement `PlatformAdapter`, register it in `apps/api/src/runtime.ts`, and
+  add tests like `packages/core/test/live-x.adapter.test.ts`.

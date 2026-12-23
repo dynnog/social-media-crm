@@ -1,8 +1,11 @@
 import {
   assertCanReply,
+  assertParentOnPost,
   AuthExpiredError,
   type PageQuery,
   type PlatformAdapter,
+  type PostPage,
+  type PostQuery,
   type PostReplyRequest,
 } from '../adapter.js';
 import { NotFoundError, PlatformMismatchError } from '../errors.js';
@@ -77,15 +80,14 @@ export abstract class MockAdapter implements PlatformAdapter {
   protected abstract fixturesFor(account: ConnectedAccount): readonly PostFixture[];
   protected abstract postUrl(platform: Platform, authorHandle: string, postId: string): string;
 
-  async fetchPosts(
-    account: ConnectedAccount,
-    query: PageQuery & { sourceType: FeedSourceType },
-  ): Promise<Page<UnifiedPost>> {
+  async fetchPosts(account: ConnectedAccount, query: PostQuery): Promise<PostPage> {
     this.assertUsable(account);
     const posts = this.fixturesFor(account)
       .filter((fixture) => fixture.source === query.sourceType)
-      .map((fixture) => this.toPost(account, fixture));
-    return paginateInMemory(posts, query, 'desc', byPublishedAt);
+      .map((fixture) => this.toPost(account, fixture))
+      .filter((post) => !query.watchedHandle || post.authorHandle === query.watchedHandle);
+    const page = paginateInMemory(posts, query, 'desc', byPublishedAt);
+    return { ...page, metrics: page.items.map((post) => this.metricsFor(account, post)) };
   }
 
   async fetchComments(
@@ -106,9 +108,7 @@ export abstract class MockAdapter implements PlatformAdapter {
     this.assertUsable(account);
     const { post, parentComment = null, body } = request;
     assertCanReply(account, post);
-    if (parentComment && parentComment.postId !== post.id) {
-      throw new NotFoundError('comment', parentComment.id);
-    }
+    assertParentOnPost(parentComment, post);
     const sequence = this.#sentReplies.length + 1;
     const publishedAt = this.#now?.().toISOString() ?? minutesFrom(MOCK_NOW, sequence);
     // Time and body are in the id so a restarted mock does not reuse the id of a stored reply.
@@ -129,8 +129,7 @@ export abstract class MockAdapter implements PlatformAdapter {
     return reply;
   }
 
-  async fetchPostMetrics(account: ConnectedAccount, post: UnifiedPost): Promise<MetricSnapshot> {
-    this.assertUsable(account);
+  private metricsFor(account: ConnectedAccount, post: UnifiedPost): MetricSnapshot {
     const fixture = this.locate(account, post);
     return {
       id: stableId('metric', post.id, MOCK_NOW),

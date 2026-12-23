@@ -2,18 +2,26 @@ import {
   ACCOUNT_STATUSES,
   FEED_SOURCE_TYPES,
   MEDIA_TYPES,
+  OAUTH_PROVIDERS,
   PLATFORMS,
   REPLY_CAPABILITIES,
+  REPLY_STATUSES,
+  SYNC_STATUSES,
   type AiBriefingHighlight,
+  type SyncState,
+  type UnifiedComment,
 } from '@social-crm/core';
 import {
   bigint,
   boolean,
+  date,
   foreignKey,
   index,
+  integer,
   jsonb,
   pgEnum,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   unique,
@@ -25,6 +33,9 @@ export const accountStatusEnum = pgEnum('account_status', ACCOUNT_STATUSES);
 export const feedSourceTypeEnum = pgEnum('feed_source_type', FEED_SOURCE_TYPES);
 export const mediaTypeEnum = pgEnum('media_type', MEDIA_TYPES);
 export const replyCapabilityEnum = pgEnum('reply_capability', REPLY_CAPABILITIES);
+export const replyStatusEnum = pgEnum('reply_status', REPLY_STATUSES);
+export const oauthProviderEnum = pgEnum('oauth_provider', OAUTH_PROVIDERS);
+export const syncStatusEnum = pgEnum('sync_status', SYNC_STATUSES);
 
 /**
  * Millisecond precision matches the domain's timestamps. With Postgres's default
@@ -215,3 +226,71 @@ export const aiBriefings = pgTable(
   },
   (t) => [index('ai_briefings_user_created_idx').on(t.userId, t.createdAt)],
 );
+
+/** One row per intended reply, so that a retry can never publish it twice. */
+export const replyOutbox = pgTable(
+  'reply_outbox',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    idempotencyKey: text('idempotency_key').notNull(),
+    connectedAccountId: uuid('connected_account_id')
+      .notNull()
+      .references(() => connectedAccounts.id, { onDelete: 'cascade' }),
+    postId: uuid('post_id')
+      .notNull()
+      .references(() => unifiedPosts.id, { onDelete: 'cascade' }),
+    /** Not a foreign key: deleting the comment must not erase that a reply was sent. */
+    parentCommentId: uuid('parent_comment_id'),
+    body: text('body').notNull(),
+    status: replyStatusEnum('status').notNull().default('pending'),
+    platformCommentId: text('platform_comment_id'),
+    /** The published reply, kept until and after it is stored as a comment. */
+    reply: jsonb('reply').$type<UnifiedComment>(),
+    errorCode: text('error_code'),
+    createdAt: createdAt(),
+    updatedAt: instant('updated_at').notNull().defaultNow(),
+  },
+  (t) => [unique('reply_outbox_user_key_unique').on(t.userId, t.idempotencyKey)],
+);
+
+/** Logins in progress. Rows are deleted when used. */
+export const oauthStates = pgTable('oauth_states', {
+  stateHash: text('state_hash').primaryKey(),
+  userId: uuid('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  provider: oauthProviderEnum('provider').notNull(),
+  encryptedCodeVerifier: text('encrypted_code_verifier').notNull(),
+  expiresAt: instant('expires_at').notNull(),
+  createdAt: createdAt(),
+});
+
+/** Billable reads per UTC day. */
+export const apiUsageLedger = pgTable(
+  'api_usage_ledger',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    platform: platformEnum('platform').notNull(),
+    usageDate: date('usage_date', { mode: 'string' }).notNull(),
+    reads: integer('reads').notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.platform, t.usageDate] })],
+);
+
+export const syncStates = pgTable('sync_states', {
+  connectedAccountId: uuid('connected_account_id')
+    .primaryKey()
+    .references(() => connectedAccounts.id, { onDelete: 'cascade' }),
+  lastSyncedAt: instant('last_synced_at').notNull(),
+  status: syncStatusEnum('status').notNull(),
+  errorCode: text('error_code'),
+  newestPostIds: jsonb('newest_post_ids')
+    .$type<SyncState['newestPostIds']>()
+    .notNull()
+    .default({}),
+});
