@@ -133,7 +133,7 @@ describe('FeedService', () => {
   it('returns an empty page when nothing matches', async () => {
     expect(
       await services.feed.listFeed({ userId: SEED_USER_ID, platforms: ['youtube'] }),
-    ).toEqual({ items: [], nextCursor: null });
+    ).toEqual({ items: [], nextCursor: null, needsReplyCount: 0 });
   });
 
   it.each(['garbage', '2026-01-01T00:00:00.000Z_nope'])(
@@ -211,7 +211,7 @@ describe('CommentService', () => {
       postId: post.id,
       limit: 100,
     });
-    expect(items).toContainEqual(reply);
+    expect(items).toContainEqual({ ...reply, contact: null });
   });
 
   it('replies to a comment, but not to one from another post', async () => {

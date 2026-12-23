@@ -1,4 +1,5 @@
 export * from './types.js';
+export * from './pipeline.js';
 export * from './reply-policy.js';
 export * from './schemas.js';
 export * from './errors.js';

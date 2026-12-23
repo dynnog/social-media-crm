@@ -85,7 +85,7 @@ describe('replying with an idempotency key', () => {
     expect(await services.comments.replyToPost(request(key))).toEqual(first);
     expect(await start().comments.replyToPost(request(key))).toEqual(first);
     expect(publish).toHaveBeenCalledOnce();
-    expect(await storedReplies(first.body)).toEqual([first]);
+    expect(await storedReplies(first.body)).toEqual([{ ...first, contact: null }]);
     expect(await statusOf(key)).toBe('completed');
   });
 
@@ -138,7 +138,7 @@ describe('when saving fails after the platform published the reply', () => {
 
     const recovered = await start().comments.replyToPost(request(key));
     expect(publish).toHaveBeenCalledOnce();
-    expect(await storedReplies(recovered.body)).toEqual([recovered]);
+    expect(await storedReplies(recovered.body)).toEqual([{ ...recovered, contact: null }]);
     expect(await statusOf(key)).toBe('completed');
   });
 
@@ -151,7 +151,7 @@ describe('when saving fails after the platform published the reply', () => {
 
     const recovered = await services.comments.replyToPost(request(key));
     expect(publish).toHaveBeenCalledOnce();
-    expect(await storedReplies(recovered.body)).toEqual([recovered]);
+    expect(await storedReplies(recovered.body)).toEqual([{ ...recovered, contact: null }]);
   });
 
   it('refuses to guess if the process also restarted before recording anything', async () => {

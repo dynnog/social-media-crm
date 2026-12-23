@@ -7,7 +7,9 @@ import {
   SOURCE_BADGES,
 } from '../lib/labels';
 import { ContactBadge } from './contacts/badges';
+import { NeedsReply } from './needs-reply';
 import { PlatformIcon } from './platform-icon';
+import { TEXT_BUTTON } from './ui';
 
 export function FeedCard({
   post,
@@ -55,7 +57,7 @@ export function FeedCard({
             type="button"
             onClick={onSaveAuthor}
             aria-label={`Save to CRM: ${post.authorDisplayName}`}
-            className="ml-auto min-h-6 text-sm font-semibold text-accent underline-offset-4 hover:underline"
+            className={`${TEXT_BUTTON} ml-auto`}
           >
             Save to CRM
           </button>
@@ -64,6 +66,7 @@ export function FeedCard({
 
       {post.title && <p className="mt-2 font-medium">{post.title}</p>}
       <p className="mt-2 leading-relaxed break-words whitespace-pre-wrap">{post.body}</p>
+      {post.unansweredCount > 0 && <NeedsReply postId={post.id} count={post.unansweredCount} />}
 
       <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-muted">
         <button

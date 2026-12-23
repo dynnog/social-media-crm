@@ -4,11 +4,11 @@ import {
   type ContactSummary,
   type FeedPost,
 } from '@social-crm/core';
-import { useState } from 'react';
+import { useState, type Ref } from 'react';
 import { ApiError } from '../lib/api-client';
 import { PLATFORM_LABELS } from '../lib/labels';
-import { createDraft, useRecordInteraction, useReply, type Draft } from '../lib/queries';
-import { Button, PRIMARY_BUTTON } from './ui';
+import { createDraft, useRecordInteraction, type Draft, type useReply } from '../lib/queries';
+import { Button, PRIMARY_BUTTON, TEXT_BUTTON } from './ui';
 
 const TEXTAREA =
   'mt-2 block w-full resize-y rounded-lg border border-line bg-canvas p-3 text-base sm:text-sm';
@@ -50,14 +50,20 @@ export function InlineReply({
   post,
   account,
   draft,
+  reply,
+  boxRef,
   onDraftChange,
+  onSendAgain,
 }: {
   post: FeedPost;
   account: ConnectedAccount | undefined;
   draft: Draft;
-  onDraftChange: (text: string) => void;
+  reply: ReturnType<typeof useReply>;
+  boxRef: Ref<HTMLTextAreaElement>;
+  onDraftChange: (draft: Draft) => void;
+  onSendAgain: () => void;
 }) {
-  const reply = useReply(post, () => onDraftChange(''));
+  const { replyTo } = draft;
   const platform = PLATFORM_LABELS[post.platform];
 
   // Never send without showing who it will be from.
@@ -78,28 +84,40 @@ export function InlineReply({
         if (canSend) reply.mutate(draft);
       }}
     >
-      {isUnknown && (
-        // A new key makes this a new reply, which is what the user has just confirmed.
-        <UnknownOutcome post={post} onSendAgain={() => reply.mutate(createDraft(draft.text))} />
-      )}
+      {isUnknown && <UnknownOutcome post={post} onSendAgain={onSendAgain} />}
       {reply.isError && !isUnknown && (
         <p role="alert" className="mb-3 rounded-lg border border-danger p-3 text-sm text-danger">
           {describeFailure(reply.error)}
         </p>
+      )}
+      {replyTo && (
+        <div className="mb-3 flex items-center justify-between gap-3 rounded-lg bg-own px-3 py-1.5 text-sm">
+          <p id="reply-target" className="min-w-0 truncate">
+            Replying to <strong>@{replyTo.authorHandle}</strong>
+          </p>
+          <button
+            type="button"
+            disabled={reply.isPending}
+            onClick={() => onDraftChange(createDraft(draft.text))}
+            aria-label="Cancel, and reply to the post instead"
+            className={TEXT_BUTTON}
+          >
+            Cancel
+          </button>
+        </div>
       )}
       <label htmlFor="reply" className="text-sm">
         Replying as <strong>@{account.handle}</strong> on {platform}
       </label>
       <textarea
         id="reply"
+        ref={boxRef}
+        aria-describedby={replyTo ? 'reply-target' : undefined}
         rows={3}
         value={draft.text}
         // Read-only while sending, so nothing typed meanwhile is cleared on success.
         readOnly={reply.isPending}
-        onChange={(event) => {
-          if (!reply.isIdle) reply.reset();
-          onDraftChange(event.target.value);
-        }}
+        onChange={(event) => onDraftChange(createDraft(event.target.value, replyTo))}
         className={TEXTAREA}
       />
       <div className="mt-3 flex items-center justify-between gap-3">

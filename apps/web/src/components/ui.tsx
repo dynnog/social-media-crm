@@ -49,6 +49,9 @@ export function Skeleton({ label, rows, rowClass }: { label: string; rows: numbe
   );
 }
 
+export const TEXT_BUTTON =
+  'min-h-6 text-sm font-semibold text-accent underline-offset-4 hover:underline disabled:opacity-50';
+
 export const FIELD =
   'block w-full rounded-lg border border-line bg-canvas p-3 text-base sm:text-sm aria-invalid:border-danger';
 

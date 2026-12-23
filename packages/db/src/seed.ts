@@ -8,8 +8,10 @@ import {
   stableId,
   type ConnectedAccount,
   type CrmContactHandle,
+  type FollowUp,
   type MetricSnapshot,
   type Page,
+  type PipelinePosition,
   type Platform,
   type UnifiedComment,
   type UnifiedPost,
@@ -59,6 +61,7 @@ const SEED_CONTACTS: readonly {
   notes: string;
   tags: string[];
   handles: CrmContactHandle[];
+  plan: PipelinePosition & FollowUp;
 }[] = [
   {
     key: 'maya',
@@ -70,6 +73,12 @@ const SEED_CONTACTS: readonly {
       { platform: 'threads', handle: 'maya.makes' },
       { platform: 'x', handle: 'mayamakes' },
     ],
+    plan: {
+      pipelineTrack: 'collab',
+      pipelineStage: 'building_rapport',
+      nextFollowUpAt: MOCK_NOW,
+      nextFollowUpNote: 'Suggest a date for the joint shoot.',
+    },
   },
   {
     key: 'northlight',
@@ -77,6 +86,12 @@ const SEED_CONTACTS: readonly {
     notes: 'Potential sponsor.',
     tags: ['brand', 'watchlist'],
     handles: [{ platform: 'instagram', handle: 'northlight.studio' }],
+    plan: {
+      pipelineTrack: 'brand',
+      pipelineStage: 'warming_up',
+      nextFollowUpAt: null,
+      nextFollowUpNote: null,
+    },
   },
 ];
 
@@ -104,12 +119,14 @@ export async function ensureLocalUser(db: CrmDatabase): Promise<boolean> {
 async function addDemoContacts(db: CrmDatabase): Promise<void> {
   const seededAt = new Date(MOCK_NOW);
   await db.insert(crmContacts).values(
-    SEED_CONTACTS.map(({ key, displayName, notes, tags }) => ({
+    SEED_CONTACTS.map(({ key, displayName, notes, tags, plan }) => ({
       id: stableId('contact', SEED_USER_ID, key),
       userId: SEED_USER_ID,
       displayName,
       notes,
       tags,
+      ...plan,
+      nextFollowUpAt: plan.nextFollowUpAt === null ? null : new Date(plan.nextFollowUpAt),
       createdAt: seededAt,
       updatedAt: seededAt,
     })),

@@ -2,11 +2,19 @@ import {
   WATCHLIST_PLATFORMS,
   WATCHLIST_TAG,
   type ContactSummary,
+  type CrmContact,
   type CrmContactHandle,
+  type PipelinePosition,
   type Platform,
 } from '@social-crm/core';
 import Link from 'next/link';
-import { PLATFORM_LABELS, tagLabel } from '../../lib/labels';
+import {
+  formatRelative,
+  isFollowUpDue,
+  PLATFORM_LABELS,
+  stageLabel,
+  tagLabel,
+} from '../../lib/labels';
 import { PlatformIcon } from '../platform-icon';
 
 const MAX_FEED_TAGS = 3;
@@ -62,19 +70,83 @@ export function WatchlistNote({ platforms }: { platforms: readonly Platform[] })
   );
 }
 
+/** For contacts in a pipeline. Anywhere but on the board, the track gives the stage its meaning. */
+export function StageBadge({ pipelineTrack, pipelineStage }: PipelinePosition) {
+  const label = stageLabel({ pipelineTrack, pipelineStage });
+  return (
+    label && (
+      <span className="inline-flex max-w-full rounded-full bg-own px-2 py-0.5 text-xs font-medium text-ink">
+        <span className="truncate">{label}</span>
+      </span>
+    )
+  );
+}
+
+export function FollowUpBadge({ contact }: { contact: Pick<CrmContact, 'nextFollowUpAt'> }) {
+  if (!contact.nextFollowUpAt) return null;
+  const isDue = isFollowUpDue(contact);
+  return (
+    <span
+      className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-medium ${
+        isDue ? 'border-danger text-danger' : 'border-line text-muted'
+      }`}
+    >
+      {isDue ? 'Follow-up due' : `Follow up ${formatRelative(contact.nextFollowUpAt)}`}
+    </span>
+  );
+}
+
+const CONTACT_BADGE =
+  'inline-flex max-w-full flex-wrap items-center gap-1 text-xs font-semibold text-accent underline-offset-4 hover:underline';
+
+const badgeTags = (contact: ContactSummary) => contact.tags.slice(0, MAX_FEED_TAGS);
+
+const badgeLabel = (contact: ContactSummary): string =>
+  [`Contact: ${contact.displayName}`, stageLabel(contact), ...badgeTags(contact).map(tagLabel)]
+    .filter(Boolean)
+    .join(', ');
+
+function BadgeContent({ contact }: { contact: ContactSummary }) {
+  return (
+    <>
+      Contact
+      <StageBadge {...contact} />
+      {badgeTags(contact).map((tag) => (
+        <TagBadge key={tag} tag={tag} />
+      ))}
+    </>
+  );
+}
+
 /** Marks a post's author as a contact, and leads there. */
 export function ContactBadge({ contact }: { contact: ContactSummary }) {
-  const tags = contact.tags.slice(0, MAX_FEED_TAGS);
   return (
     <Link
       href={`/contacts?contact=${contact.id}`}
-      aria-label={[`Contact: ${contact.displayName}`, ...tags.map(tagLabel)].join(', ')}
-      className="ml-auto inline-flex max-w-full flex-wrap items-center gap-1 text-xs font-semibold text-accent underline-offset-4 hover:underline"
+      aria-label={badgeLabel(contact)}
+      className={`ml-auto ${CONTACT_BADGE}`}
     >
-      Contact
-      {tags.map((tag) => (
-        <TagBadge key={tag} tag={tag} />
-      ))}
+      <BadgeContent contact={contact} />
     </Link>
+  );
+}
+
+/** The same, for where following a link would lose the user's place. */
+export function ContactBadgeButton({
+  contact,
+  onOpen,
+}: {
+  contact: ContactSummary;
+  onOpen: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      aria-label={badgeLabel(contact)}
+      className={CONTACT_BADGE}
+    >
+      <BadgeContent contact={contact} />
+    </button>
   );
 }

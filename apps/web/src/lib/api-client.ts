@@ -7,6 +7,7 @@ import {
   contactPageSchema,
   crmContactSchema,
   feedPageSchema,
+  feedPostSchema,
   syncReportSchema,
   unifiedCommentSchema,
   type AccountOverview,
@@ -16,10 +17,12 @@ import {
   type ContactPage,
   type CrmContact,
   type CrmContactHandle,
+  type FeedPage,
   type FeedPost,
   type FeedSourceType,
   type OAuthProviderName,
-  type Page,
+  type PipelineStage,
+  type PipelineTrack,
   type Platform,
   type SyncReport,
   type UnifiedComment,
@@ -34,7 +37,6 @@ const REPLY_TIMEOUT_MS = 90_000;
 const SYNC_TIMEOUT_MS = 300_000;
 const FEED_PAGE_SIZE = 10;
 const COMMENTS_PAGE_SIZE = 100;
-const CONTACTS_PAGE_SIZE = 25;
 
 export class ApiError extends Error {
   override readonly name = 'ApiError';
@@ -102,12 +104,17 @@ export interface FeedFilters {
   feedSourceType: FeedSourceType | null;
   /** Only posts by this contact. */
   contactId: string | null;
+  /** Only posts with comments that are waiting for an answer. */
+  needsReply: true | null;
 }
 
 export interface ContactFilters {
   search: string;
   tag: string | null;
   staleDays: number | null;
+  /** Only contacts whose follow-up is due. */
+  followUpDue: true | null;
+  pipelineTrack: PipelineTrack | null;
 }
 
 /** What the contact form edits. */
@@ -116,9 +123,13 @@ export interface ContactValues {
   notes: string;
   tags: string[];
   handles: CrmContactHandle[];
+  pipelineTrack: PipelineTrack | null;
+  pipelineStage: PipelineStage | null;
+  nextFollowUpAt: string | null;
+  nextFollowUpNote: string | null;
 }
 
-const query = (params: Record<string, string | number | null>): string => {
+const query = (params: Record<string, string | number | true | null>): string => {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value !== null) search.set(key, String(value));
@@ -145,11 +156,12 @@ export const syncNow = (): Promise<SyncReport> =>
   request('/api/sync', syncReportSchema, jsonRequest('POST', {}), SYNC_TIMEOUT_MS);
 
 export function fetchContacts(
-  { search, tag, staleDays }: ContactFilters,
+  { search, ...filters }: ContactFilters,
+  limit: number,
   cursor: string | null,
   signal?: AbortSignal,
 ): Promise<ContactPage> {
-  const params = query({ q: search || null, tag, staleDays, cursor, limit: CONTACTS_PAGE_SIZE });
+  const params = query({ q: search || null, ...filters, cursor, limit });
   return request(`/api/contacts?${params}`, contactPageSchema, { signal });
 }
 
@@ -159,7 +171,11 @@ export const fetchContact = (contactId: string, signal?: AbortSignal): Promise<C
 export const createContact = (values: ContactValues): Promise<CrmContact> =>
   request('/api/contacts', crmContactSchema, jsonRequest('POST', values));
 
-export const updateContact = (contactId: string, values: ContactValues): Promise<CrmContact> =>
+/** Fields left out stay as they are. */
+export const updateContact = (
+  contactId: string,
+  values: Partial<ContactValues>,
+): Promise<CrmContact> =>
   request(`/api/contacts/${contactId}`, crmContactSchema, jsonRequest('PATCH', values));
 
 export const deleteContact = (contactId: string): Promise<null> =>
@@ -169,6 +185,14 @@ export const deleteContact = (contactId: string): Promise<null> =>
 export const recordInteraction = (contactId: string): Promise<CrmContact> =>
   request(`/api/contacts/${contactId}/interactions`, crmContactSchema, jsonRequest('POST', {}));
 
+/** Notes the interaction and clears the follow-up. */
+export const completeFollowUp = (contactId: string): Promise<CrmContact> =>
+  request(
+    `/api/contacts/${contactId}/follow-up/complete`,
+    crmContactSchema,
+    jsonRequest('POST', {}),
+  );
+
 export async function fetchAccounts(signal?: AbortSignal): Promise<AccountOverview[]> {
   return (await request('/api/accounts', accountListSchema, { signal })).items;
 }
@@ -177,10 +201,14 @@ export function fetchFeed(
   filters: FeedFilters,
   cursor: string | null,
   signal?: AbortSignal,
-): Promise<Page<FeedPost>> {
+): Promise<FeedPage> {
   const search = query({ ...filters, cursor, limit: FEED_PAGE_SIZE });
   return request(`/api/feed?${search}`, feedPageSchema, { signal });
 }
+
+/** Marks the post's comments as handled, without a reply. */
+export const triagePost = (postId: string): Promise<FeedPost> =>
+  request(`/api/posts/${postId}/triage`, feedPostSchema, jsonRequest('POST', {}));
 
 export function fetchComments(
   postId: string,
@@ -193,7 +221,7 @@ export function fetchComments(
 
 export function sendReply(
   postId: string,
-  reply: { connectedAccountId: string; body: string },
+  reply: { connectedAccountId: string; parentCommentId: string | null; body: string },
   /** Reuse it to retry the same reply: the API then never posts it twice. */
   idempotencyKey: string,
 ): Promise<UnifiedComment> {

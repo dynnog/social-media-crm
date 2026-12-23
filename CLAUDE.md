@@ -21,10 +21,10 @@ their social accounts, with AI briefings and an MCP server planned. Personal use
 
 | Path | Contents | May import |
 | --- | --- | --- |
-| `packages/core` | Domain types, Zod schemas, errors, reply policy, token vault, OAuth logins, `PlatformAdapter`, repository ports, mock and live adapters. Runs anywhere: web APIs such as `fetch` and `crypto.subtle` only, no Node APIs. | nothing internal |
+| `packages/core` | Domain types, Zod schemas, errors, reply policy, pipelines, token vault, OAuth logins, `PlatformAdapter`, repository ports, mock and live adapters. Runs anywhere: web APIs such as `fetch` and `crypto.subtle` only, no Node APIs. | nothing internal |
 | `packages/db` | Drizzle schema, migrations, Postgres and PGlite clients, repository implementations, seed | `core` |
 | `apps/api` | Business logic in `src/services`; `src/runtime.ts` builds the services from the config; Fastify server in `src/server.ts`; local entry point `src/dev.ts` | `core` (`db` only in `dev.ts` and tests) |
-| `apps/web` | Next.js app: feed (`/`) with comments, accounts and sync, and contacts (`/contacts`). Talks to `apps/api` over HTTP. | `core` |
+| `apps/web` | Next.js app: feed (`/`) with comments, accounts and sync, and contacts (`/contacts`) as a list or a pipeline board. Talks to `apps/api` over HTTP. | `core` |
 
 Planned, not started: `apps/desktop` (Tauri), `apps/mobile` (Expo), `apps/mcp`. Clients use the
 HTTP API or call `createRuntime()` from `apps/api`; none reimplement its logic.
@@ -93,6 +93,22 @@ In an adapter's `postReply`, any error after which the reply might be public (ti
 unreadable success) must be a `ReplyOutcomeUnknownError`. Every other `DomainError` promises that
 nothing was published.
 
+## Needs reply
+
+`GET /api/feed?needsReply=true` lists posts with an `unansweredCount` above 0 and combines with
+every other filter. Each feed page has `needsReplyCount`, the total under the other filters.
+
+- **The rule** is described at `FeedPost.unansweredCount` and implemented once, as `isUnanswered` in
+  `packages/db/src/repositories.ts`. On `inline_api` posts it counts comments by other people,
+  unless an own comment answers them directly, or was written later on the post itself or in the
+  same thread. `deep_link_only` posts never need a reply.
+- **`POST /api/posts/:postId/triage`** marks the comments stored so far as handled, in
+  `unified_posts.last_triaged_at`. That is compared with when a comment was **stored**
+  (`created_at`), not when it was written: sync can bring in a comment older than the user's last
+  look, and it must not stay hidden. Both use the database's clock.
+- **`GET /api/posts/:postId/comments`** names the contact behind each comment, and has the thread's
+  `unansweredCount`.
+
 ## Contacts
 
 `CrmService` holds every rule. The routes are thin:
@@ -100,20 +116,29 @@ nothing was published.
 | Route | Does |
 | --- | --- |
 | `GET /api/contacts?q=&tag=&staleDays=` | Lists contacts, and every tag in use. With `staleDays`, longest neglected first. |
+| `GET /api/contacts?pipelineTrack=&pipelineStage=&followUpDue=true` | More filters for the same list. With `followUpDue`, earliest due first. |
 | `POST /api/contacts` | Creates one |
 | `GET /api/contacts/:contactId` | Details and `recentPosts` |
 | `PATCH /api/contacts/:contactId` | Changes the given fields; `handles` and `tags` replace the whole list |
 | `DELETE /api/contacts/:contactId` | Deletes it and its handles, never posts or comments |
 | `POST /api/contacts/:contactId/interactions` | Logs an interaction, now or at `timestamp` |
+| `POST /api/contacts/:contactId/follow-up/complete` | Logs an interaction now and clears the follow-up in one step. Without a follow-up, only logs. |
 | `GET /api/feed?contactId=` | Posts by that contact's handles |
 
 - **Handles and tags** are normalized by the Zod schemas in `core`: trimmed, lowercase, without `@`
   or repeats. That is how a post's `authorHandle` finds its contact.
 - **One contact per handle:** a handle in use fails with `HandleTakenError` (409), which names its
   owner. It is never moved.
-- **`lastInteractionAt`** never moves back, except through `PATCH`. A reply sent here to a contact's
-  post updates it after the outbox is `completed`; a failure there is logged and never fails the
-  reply. Replies made on the platform are only known if the user logs them.
+- **`lastInteractionAt`** never moves back, except through `PATCH`. A reply sent here updates it for
+  whoever was answered: the author of the parent comment if they are a contact, or else the author
+  of the post. That happens after the outbox is `completed`; a failure there is logged and never
+  fails the reply. Replies made on the platform are only known if the user logs them.
+- **Pipelines** are opt-in. Tracks, stages and labels are only defined in
+  `packages/core/src/pipeline.ts`, and `movePipeline()` holds the rules: a stage must belong to its
+  track (400), clearing the track clears the stage, a new track without a stage starts at its first
+  stage, and the same track keeps its stage. The columns are text, so a new stage needs no migration.
+- **Follow-ups:** a `nextFollowUpNote` needs a `nextFollowUpAt` (400), and clearing the time clears
+  the note. Only `follow-up/complete` and `PATCH` clear one, never an ordinary interaction.
 - **Demo contacts** are seeded once, with the user, so deleted ones do not return.
 - **Web links:** `/contacts?contact=<id>` opens a contact, `/?contact=<id>` filters the feed.
 

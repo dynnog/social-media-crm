@@ -1,4 +1,11 @@
-import type { CommentThread, ContactDetail, CrmContact, FeedPost, Page } from '@social-crm/core';
+import type {
+  CommentThread,
+  ContactDetail,
+  ContactPage,
+  CrmContact,
+  FeedPost,
+  UnifiedComment,
+} from '@social-crm/core';
 import {
   keepPreviousData,
   useInfiniteQuery,
@@ -10,6 +17,7 @@ import {
 } from '@tanstack/react-query';
 import {
   ApiError,
+  completeFollowUp,
   createContact,
   deleteContact,
   fetchAccounts,
@@ -21,21 +29,25 @@ import {
   recordInteraction,
   sendReply,
   syncNow,
+  triagePost,
   updateContact,
   type ContactFilters,
   type ContactValues,
   type FeedFilters,
 } from './api-client';
 
-/** Text the user is writing, and the key that identifies it as one reply. */
+/** What the user is writing, and the key that identifies it as one reply. */
 export interface Draft {
   text: string;
+  /** The comment being answered. `null` to reply to the post itself. */
+  replyTo: UnifiedComment | null;
   idempotencyKey: string;
 }
 
-/** Any change to the text makes it a different reply, so it gets a new key. */
-export const createDraft = (text: string): Draft => ({
+/** Any change to the text or the target makes it a different reply, so it gets a new key. */
+export const createDraft = (text: string, replyTo: UnifiedComment | null = null): Draft => ({
   text,
+  replyTo,
   idempotencyKey: crypto.randomUUID(),
 });
 
@@ -44,7 +56,9 @@ const ACCOUNTS_KEY = ['accounts'];
 const CONTACTS_KEY = 'contacts';
 const contactListKey = [CONTACTS_KEY, 'list'];
 const contactKey = (contactId: string) => [CONTACTS_KEY, 'detail', contactId];
-const commentsKey = (postId: string) => ['comments', postId];
+const COMMENTS_KEY = 'comments';
+const commentsKey = (postId: string) => [COMMENTS_KEY, postId];
+const CONTACTS_PAGE_SIZE = 25;
 
 export function useCapabilities() {
   return useQuery({
@@ -61,7 +75,7 @@ export function useSync() {
     // Also after a failure: part of the work may have been saved.
     onSettled: () =>
       Promise.all(
-        [[FEED_KEY], ['comments'], ACCOUNTS_KEY, [CONTACTS_KEY]].map((queryKey) =>
+        [[FEED_KEY], [COMMENTS_KEY], ACCOUNTS_KEY, [CONTACTS_KEY]].map((queryKey) =>
           queryClient.invalidateQueries({ queryKey }),
         ),
       ),
@@ -91,16 +105,20 @@ export function useComments(postId: string) {
 }
 
 /**
- * Sends a reply from the account the post was fetched through. The thread and the
- * feed's count change only once the API confirms it, because a reply is public.
+ * Sends a reply from the account the post was fetched through. The thread and the feed
+ * change only once the API confirms it, because a reply is public.
  */
 export function useReply(post: FeedPost, onSent: () => void) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ text, idempotencyKey }: Draft) =>
+    mutationFn: ({ text, replyTo, idempotencyKey }: Draft) =>
       sendReply(
         post.id,
-        { connectedAccountId: post.connectedAccountId, body: text.trim() },
+        {
+          connectedAccountId: post.connectedAccountId,
+          parentCommentId: replyTo?.id ?? null,
+          body: text.trim(),
+        },
         idempotencyKey,
       ),
     onError(error) {
@@ -115,33 +133,40 @@ export function useReply(post: FeedPost, onSent: () => void) {
         thread && {
           ...thread,
           pages: thread.pages.map((page, index) =>
-            index === thread.pages.length - 1 ? { ...page, items: [...page.items, reply] } : page,
+            index === thread.pages.length - 1
+              ? { ...page, items: [...page.items, { ...reply, contact: null }] }
+              : page,
           ),
         },
       );
-      queryClient.setQueriesData<InfiniteData<Page<FeedPost>>>({ queryKey: [FEED_KEY] }, (feed) =>
-        feed && {
-          ...feed,
-          pages: feed.pages.map((page) => ({
-            ...page,
-            items: page.items.map((item) =>
-              item.id === post.id ? { ...item, commentCount: item.commentCount + 1 } : item,
-            ),
-          })),
-        },
-      );
       void queryClient.invalidateQueries({ queryKey: commentsKey(post.id) });
-      // The API counts the reply as an interaction with the author.
-      if (post.contact) void queryClient.invalidateQueries({ queryKey: [CONTACTS_KEY] });
+      // Which comments still need a reply is up to the API.
+      void queryClient.invalidateQueries({ queryKey: [FEED_KEY] });
+      // The API counts the reply as an interaction with whoever was answered.
+      void queryClient.invalidateQueries({ queryKey: [CONTACTS_KEY] });
       onSent();
     },
   });
 }
 
-export function useContacts(filters: ContactFilters) {
+/** Marks a post's comments as handled, so that it leaves "Needs reply". */
+export function useTriage(postId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => triagePost(postId),
+    onSuccess: () =>
+      Promise.all(
+        [[FEED_KEY], commentsKey(postId)].map((queryKey) =>
+          queryClient.invalidateQueries({ queryKey }),
+        ),
+      ),
+  });
+}
+
+export function useContacts(filters: ContactFilters, pageSize = CONTACTS_PAGE_SIZE) {
   return useInfiniteQuery({
-    queryKey: [...contactListKey, filters],
-    queryFn: ({ pageParam, signal }) => fetchContacts(filters, pageParam, signal),
+    queryKey: [...contactListKey, filters, pageSize],
+    queryFn: ({ pageParam, signal }) => fetchContacts(filters, pageSize, pageParam, signal),
     initialPageParam: null as string | null,
     getNextPageParam: (page) => page.nextCursor,
     // Keeps the list and the tag filters in place while the next search loads.
@@ -162,8 +187,18 @@ function contactSaved(queryClient: QueryClient, contact: CrmContact): void {
     contactKey(contact.id),
     (detail) => detail && { ...detail, ...contact },
   );
-  void queryClient.invalidateQueries({ queryKey: [CONTACTS_KEY] });
-  void queryClient.invalidateQueries({ queryKey: [FEED_KEY] });
+  queryClient.setQueriesData<InfiniteData<ContactPage>>({ queryKey: contactListKey }, (list) =>
+    list && {
+      ...list,
+      pages: list.pages.map((page) => ({
+        ...page,
+        items: page.items.map((item) => (item.id === contact.id ? contact : item)),
+      })),
+    },
+  );
+  for (const key of [CONTACTS_KEY, FEED_KEY, COMMENTS_KEY]) {
+    void queryClient.invalidateQueries({ queryKey: [key] });
+  }
 }
 
 export function useCreateContact(onSaved: () => void) {
@@ -177,10 +212,10 @@ export function useCreateContact(onSaved: () => void) {
   });
 }
 
-export function useUpdateContact(contactId: string, onSaved: () => void) {
+export function useUpdateContact(contactId: string, onSaved: () => void = () => {}) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (values: ContactValues) => updateContact(contactId, values),
+    mutationFn: (values: Partial<ContactValues>) => updateContact(contactId, values),
     onSuccess(contact) {
       contactSaved(queryClient, contact);
       onSaved();
@@ -196,6 +231,14 @@ export function useRecordInteraction(contactId: string) {
   });
 }
 
+export function useCompleteFollowUp(contactId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => completeFollowUp(contactId),
+    onSuccess: (contact) => contactSaved(queryClient, contact),
+  });
+}
+
 export function useDeleteContact(contactId: string, onDeleted: () => void) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -203,8 +246,9 @@ export function useDeleteContact(contactId: string, onDeleted: () => void) {
     onSuccess() {
       onDeleted();
       queryClient.removeQueries({ queryKey: contactKey(contactId) });
-      void queryClient.invalidateQueries({ queryKey: contactListKey });
-      void queryClient.invalidateQueries({ queryKey: [FEED_KEY] });
+      for (const queryKey of [contactListKey, [FEED_KEY], [COMMENTS_KEY]]) {
+        void queryClient.invalidateQueries({ queryKey });
+      }
     },
   });
 }

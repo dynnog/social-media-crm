@@ -8,6 +8,7 @@ export function FeedList({
   feed,
   accounts,
   isFiltered,
+  isTriaging,
   onOpenComments,
   onSaveAuthor,
   onResetFilters,
@@ -15,6 +16,8 @@ export function FeedList({
   feed: ReturnType<typeof useFeed> & { data: object };
   accounts: ConnectedAccount[];
   isFiltered: boolean;
+  /** Showing only posts that need a reply. */
+  isTriaging: boolean;
   onOpenComments: (post: FeedPost) => void;
   onSaveAuthor: (post: FeedPost) => void;
   onResetFilters: () => void;
@@ -52,9 +55,14 @@ export function FeedList({
   if (posts.length === 0) {
     return (
       <div className="rounded-xl border border-line bg-surface p-8 text-center">
-        <p className="font-semibold">No posts match these filters</p>
+        <p className="font-semibold">
+          {isTriaging ? "You're all caught up" : 'No posts match these filters'}
+        </p>
+        {isTriaging && (
+          <p className="mt-1 text-sm text-muted">No comments here are waiting for a reply.</p>
+        )}
         <Button className="mt-4" onClick={onResetFilters}>
-          Reset filters
+          {isTriaging ? 'Show all posts' : 'Reset filters'}
         </Button>
       </div>
     );

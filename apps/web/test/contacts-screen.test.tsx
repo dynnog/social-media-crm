@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { Providers } from '../src/app/providers';
@@ -156,6 +156,10 @@ describe('contact form', () => {
         { platform: 'x', handle: '@DevDispatch' },
         { platform: 'threads', handle: 'dev.dispatch' },
       ],
+      pipelineTrack: null,
+      pipelineStage: null,
+      nextFollowUpAt: null,
+      nextFollowUpNote: null,
     });
     expect(screen.getByRole('button', { name: 'press' })).toBeInTheDocument();
   });
@@ -241,6 +245,10 @@ describe('contact drawer', () => {
       notes: 'Met in Berlin',
       tags: ['watchlist'],
       handles: [{ platform: 'instagram', handle: 'maya.makes' }],
+      pipelineTrack: null,
+      pipelineStage: null,
+      nextFollowUpAt: null,
+      nextFollowUpNote: null,
     });
     await waitFor(() =>
       expect(
@@ -281,6 +289,200 @@ describe('contact drawer', () => {
     renderScreen(maya.id);
     const drawer = await dialog('Contact');
     expect(await drawer.findByText("Couldn't load this contact")).toBeInTheDocument();
+  });
+});
+
+describe('follow-ups', () => {
+  const overdue = makeContact('Overdue', {
+    nextFollowUpAt: '2026-01-15T09:30:42.123Z',
+    nextFollowUpNote: 'Send the rates',
+  });
+  const upcoming = makeContact('Upcoming', { nextFollowUpAt: daysAgo(-3.5) });
+  const everybody = [overdue, upcoming, leo];
+
+  it('marks who is due, and filters by it', async () => {
+    const api = installFakeApi({ accounts, posts, contacts: everybody });
+    const user = renderScreen();
+    await waitForNames(['Overdue', 'Upcoming', 'Leo']);
+    const card = (name: string) => within(screen.getByRole('article', { name }));
+    expect(card('Overdue').getByText('Follow-up due')).toBeInTheDocument();
+    expect(card('Upcoming').getByText('Follow up in 3 days')).toBeInTheDocument();
+    expect(card('Leo').queryByText(/^Follow/)).not.toBeInTheDocument();
+
+    const filter = screen.getByRole('button', { name: 'Follow-up due' });
+    await user.click(filter);
+    await waitForNames(['Overdue']);
+    expect(filter).toHaveAttribute('aria-pressed', 'true');
+    expect(api.to(/contacts$/).at(-1)?.url.searchParams.get('followUpDue')).toBe('true');
+    await user.click(filter);
+    await waitForNames(['Overdue', 'Upcoming', 'Leo']);
+    expect(api.to(/contacts$/)[0]?.url.searchParams.has('followUpDue')).toBe(false);
+  });
+
+  it('completes one in a single click', async () => {
+    const api = installFakeApi({ accounts, posts, contacts: everybody });
+    const user = renderScreen(overdue.id);
+    const drawer = await dialog('Overdue');
+    expect(await drawer.findByText('Send the rates')).toBeInTheDocument();
+    await user.click(drawer.getByRole('button', { name: 'Complete follow-up' }));
+    expect(await drawer.findByText('Follow-up completed.')).toBeInTheDocument();
+    expect(drawer.queryByText('Send the rates')).not.toBeInTheDocument();
+    expect(drawer.getByText('Last interacted just now')).toBeInTheDocument();
+    expect(api.to(/follow-up\/complete$/)).toHaveLength(1);
+  });
+
+  it('schedules one in local time, with a note', async () => {
+    const api = installFakeApi({ accounts, posts, contacts: [leo] });
+    const user = renderScreen(leo.id);
+    await user.click(await (await dialog('Leo')).findByRole('button', { name: 'Edit' }));
+    const form = await dialog('Edit contact');
+    await user.type(form.getByLabelText('What to follow up on'), 'Call');
+    await user.click(form.getByRole('button', { name: 'Save changes' }));
+    expect(form.getByLabelText('Date and time')).toHaveAccessibleDescription(
+      'Choose when to follow up, or remove the note.',
+    );
+    expect(api.requests.some(({ method }) => method === 'PATCH')).toBe(false);
+
+    fireEvent.change(form.getByLabelText('Date and time'), { target: { value: '2030-05-01T14:30' } });
+    await user.click(form.getByRole('button', { name: 'Save changes' }));
+    expect(await (await dialog('Leo')).findByText('Call')).toBeInTheDocument();
+    expect(api.requests.find(({ method }) => method === 'PATCH')?.body).toMatchObject({
+      nextFollowUpAt: new Date(2030, 4, 1, 14, 30).toISOString(),
+      nextFollowUpNote: 'Call',
+    });
+  });
+
+  it('keeps the exact time when something else is edited, and can be cleared', async () => {
+    const api = installFakeApi({ accounts, posts, contacts: [overdue] });
+    const user = renderScreen(overdue.id);
+    const bodies = () => api.requests.filter(({ method }) => method === 'PATCH');
+    const edit = async () => {
+      await user.click(await (await dialog('Overdue')).findByRole('button', { name: 'Edit' }));
+      return dialog('Edit contact');
+    };
+    await user.click((await edit()).getByRole('button', { name: 'Save changes' }));
+    await dialog('Overdue');
+    expect(bodies()[0]?.body).toMatchObject({ nextFollowUpAt: overdue.nextFollowUpAt });
+
+    const form = await edit();
+    fireEvent.change(form.getByLabelText('Date and time'), { target: { value: '' } });
+    await user.clear(form.getByLabelText('What to follow up on'));
+    await user.click(form.getByRole('button', { name: 'Save changes' }));
+    await dialog('Overdue');
+    expect(bodies()[1]?.body).toMatchObject({ nextFollowUpAt: null, nextFollowUpNote: null });
+  });
+});
+
+describe('pipelines', () => {
+  const buyer = makeContact('Buyer', {
+    pipelineTrack: 'lead',
+    pipelineStage: 'asked',
+    handles: [{ platform: 'x', handle: 'buyer' }],
+    nextFollowUpAt: daysAgo(1),
+  });
+  const sponsor = makeContact('Sponsor', { pipelineTrack: 'brand', pipelineStage: 'pitched' });
+  const casual = makeContact('Casual');
+  const stage = (name: string) => within(screen.getByRole('region', { name }));
+
+  async function openBoard() {
+    const api = installFakeApi({ accounts, posts, contacts: [buyer, sponsor, casual] });
+    const user = renderScreen();
+    await waitForNames(['Buyer', 'Sponsor', 'Casual']);
+    await user.click(screen.getByRole('button', { name: 'Pipeline' }));
+    await waitForNames(['Buyer']);
+    return { api, user };
+  }
+
+  it('shows the stage on the card in the list', async () => {
+    installFakeApi({ accounts, posts, contacts: [sponsor, casual] });
+    renderScreen();
+    await waitForNames(['Sponsor', 'Casual']);
+    expect(screen.getByText('Brand Deal: Pitched')).toBeInTheDocument();
+    expect(screen.queryByText(/^Not in/)).not.toBeInTheDocument();
+  });
+
+  it('switches between the list and the board, and between tracks', async () => {
+    const { user } = await openBoard();
+    expect(screen.getAllByRole('region').map((region) => region.getAttribute('aria-label'))).toEqual([
+      'Asked',
+      'Info sent',
+      'Warm lead',
+      'Customer',
+      'Advocate',
+    ]);
+    const card = within(stage('Asked').getByRole('article', { name: 'Buyer' }));
+    expect(card.getByText('@buyer')).toBeInTheDocument();
+    expect(card.getByText('Follow-up due')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Brand Deal' }));
+    await waitForNames(['Sponsor']);
+    expect(stage('Pitched').getByRole('article', { name: 'Sponsor' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Community / VIP' }));
+    expect(await screen.findByText(/Nobody is in this pipeline yet/)).toBeInTheDocument();
+    expect(screen.getAllByRole('region')).toHaveLength(3);
+
+    await user.click(screen.getByRole('button', { name: 'List' }));
+    await waitForNames(['Buyer', 'Sponsor', 'Casual']);
+  });
+
+  it('moves a contact to another stage and keeps the keyboard there', async () => {
+    const { api, user } = await openBoard();
+    await user.selectOptions(screen.getByLabelText('Move stage: Buyer'), 'Warm lead');
+    await waitFor(() =>
+      expect(stage('Warm lead').getByRole('article', { name: 'Buyer' })).toBeInTheDocument(),
+    );
+    expect(stage('Asked').queryByRole('article')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Move stage: Buyer')).toHaveFocus();
+    expect(api.requests.find(({ method }) => method === 'PATCH')?.body).toEqual({
+      pipelineStage: 'warm_lead',
+    });
+  });
+
+  it('leaves the contact where it was when the move fails', async () => {
+    const { api, user } = await openBoard();
+    api.intercept(new RegExp(buyer.id), () => apiError(400, 'VALIDATION_FAILED', 'No.'));
+    await user.selectOptions(screen.getByLabelText('Move stage: Buyer'), 'Customer');
+    expect(await stage('Asked').findByRole('alert')).toHaveTextContent("Couldn't move them. No.");
+    expect(screen.getByLabelText('Move stage: Buyer')).toHaveValue('asked');
+  });
+
+  it('loads everyone in a track, however many there are', async () => {
+    const many = Array.from({ length: 130 }, (_, index) =>
+      makeContact(`Lead ${index}`, { pipelineTrack: 'lead', pipelineStage: 'asked' }),
+    );
+    const api = installFakeApi({ accounts, posts, contacts: many });
+    const user = renderScreen();
+    await user.click(screen.getByRole('button', { name: 'Pipeline' }));
+    await waitFor(() => expect(names()).toHaveLength(130));
+    expect(api.to(/contacts$/).filter(({ url }) => url.searchParams.has('pipelineTrack'))).toHaveLength(2);
+  });
+
+  it('opens a contact, and moves them from there', async () => {
+    const { user } = await openBoard();
+    await user.click(screen.getByRole('button', { name: 'Buyer' }));
+    const drawer = await dialog('Buyer');
+    await user.selectOptions(await drawer.findByLabelText('Move stage: Buyer'), 'Customer');
+    await waitFor(() => expect(drawer.getByLabelText('Move stage: Buyer')).toHaveValue('customer'));
+  });
+
+  it('offers the stages of the chosen pipeline in the form', async () => {
+    const { api, user } = await openBoard();
+    await user.click(screen.getByRole('button', { name: 'New contact' }));
+    const form = await dialog('New contact');
+    expect(form.queryByLabelText('Stage')).not.toBeInTheDocument();
+    await user.type(form.getByLabelText('Display name'), 'Peer');
+    await user.selectOptions(form.getByLabelText('Pipeline'), 'Brand Deal');
+    await user.selectOptions(form.getByLabelText('Stage'), 'Negotiating');
+    // Another pipeline starts at its own first stage.
+    await user.selectOptions(form.getByLabelText('Pipeline'), 'Collab / Peer');
+    expect(form.getByLabelText('Stage')).toHaveDisplayValue('Peer');
+    await user.selectOptions(form.getByLabelText('Stage'), 'Scheduled');
+    await user.click(form.getByRole('button', { name: 'Save contact' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(api.requests.find(({ method }) => method === 'POST')?.body).toMatchObject({
+      pipelineTrack: 'collab',
+      pipelineStage: 'scheduled',
+    });
   });
 });
 

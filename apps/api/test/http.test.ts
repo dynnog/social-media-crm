@@ -130,6 +130,7 @@ describe('GET /api/feed', () => {
     expect(await getFeed({ platform: 'x', connectedAccountId: SEED_ACCOUNTS.threads.id })).toEqual({
       items: [],
       nextCursor: null,
+      needsReplyCount: 0,
     });
   });
 
@@ -197,7 +198,7 @@ describe('POST /api/posts/:postId/replies', () => {
       authorHandle: account.handle,
       isOwn: true,
     });
-    expect((await getThread(post.id)).items).toContainEqual(reply);
+    expect((await getThread(post.id)).items).toContainEqual({ ...reply, contact: null });
     expect((await findPost(account.id, source)).commentCount).toBe(post.commentCount + 1);
   });
 

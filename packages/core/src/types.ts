@@ -3,6 +3,8 @@
  * `Date`) so the same shapes can cross HTTP, MCP and IPC boundaries unchanged.
  */
 
+import type { PipelinePosition } from './pipeline.js';
+
 /** `youtube` and `twitch` are reserved: valid data, but no adapter exists yet. */
 export const PLATFORMS = ['instagram', 'facebook', 'threads', 'x', 'youtube', 'twitch'] as const;
 export type Platform = (typeof PLATFORMS)[number];
@@ -111,7 +113,7 @@ export interface CrmContactHandle {
   handle: string;
 }
 
-export interface CrmContact {
+export interface CrmContact extends PipelinePosition {
   id: string;
   userId: string;
   displayName: string;
@@ -121,12 +123,19 @@ export interface CrmContact {
   handles: CrmContactHandle[];
   /** When the user last replied to them or logged an interaction. `null` if never. */
   lastInteractionAt: IsoTimestamp | null;
+  /** When the user wants to be reminded of them. */
+  nextFollowUpAt: IsoTimestamp | null;
+  /** What to follow up on. Always `null` without a `nextFollowUpAt`. */
+  nextFollowUpNote: string | null;
   createdAt: IsoTimestamp;
   updatedAt: IsoTimestamp;
 }
 
-/** Who a post's author is in the CRM, without the private notes. */
-export type ContactSummary = Pick<CrmContact, 'id' | 'displayName' | 'tags'>;
+/** Who the author of a post or comment is in the CRM, without the private notes. */
+export type ContactSummary = Pick<
+  CrmContact,
+  'id' | 'displayName' | 'tags' | 'pipelineTrack' | 'pipelineStage'
+>;
 
 export interface UnifiedPost {
   id: string;
@@ -161,6 +170,16 @@ export interface FeedPost extends UnifiedPost {
   metrics: PostMetrics | null;
   /** The contact with the author's handle, if there is one. */
   contact: ContactSummary | null;
+  /**
+   * Comments that still need a reply. Always 0 for `deep_link_only` posts. Elsewhere it
+   * counts the comments by other people, unless:
+   * - one of the user's accounts answered it directly,
+   * - one of them later replied to the post itself, or in the same thread, or
+   * - it was already stored when the user last marked the post as handled.
+   */
+  unansweredCount: number;
+  /** When the user last marked the post's comments as handled. */
+  lastTriagedAt: IsoTimestamp | null;
 }
 
 export interface ContactDetail extends CrmContact {
@@ -180,6 +199,12 @@ export interface UnifiedComment {
   /** True when written by one of the user's connected accounts. */
   isOwn: boolean;
   publishedAt: IsoTimestamp;
+}
+
+/** A comment as shown in a post's thread. */
+export interface ThreadComment extends UnifiedComment {
+  /** The contact with the author's handle, if there is one. */
+  contact: ContactSummary | null;
 }
 
 /** Point-in-time counts. `null` means the platform did not report the metric. */
@@ -219,6 +244,11 @@ export interface Page<T> {
   nextCursor: string | null;
 }
 
+export interface FeedPage extends Page<FeedPost> {
+  /** How many posts need a reply among those that match the other filters, on any page. */
+  needsReplyCount: number;
+}
+
 export interface ContactPage extends Page<CrmContact> {
   /** Every tag the user has given to any contact, in alphabetical order. */
   tags: string[];
@@ -234,6 +264,8 @@ export interface ReplyOptions {
   manualReplyUrl: string;
 }
 
-export interface CommentThread extends Page<UnifiedComment> {
+export interface CommentThread extends Page<ThreadComment> {
   reply: ReplyOptions;
+  /** As in `FeedPost`: counts the whole thread, not only this page. */
+  unansweredCount: number;
 }

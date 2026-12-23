@@ -10,6 +10,7 @@ import {
   replyInputSchema,
   ReplyOutcomeUnknownError,
   toPage,
+  UNKNOWN_HANDLE,
   type AccountRepository,
   type AdapterRegistry,
   type CommentRepository,
@@ -22,13 +23,14 @@ import {
   type ReplyOutboxRepository,
   type ReplyRequest,
   type UnifiedComment,
+  type UnifiedPost,
 } from '@social-crm/core';
 import { parseInput } from './parse-input.js';
 
 export interface CommentService {
   /**
-   * Stored comments on a post, oldest first, and how the post can be answered.
-   * Nesting is given by `parentCommentId`.
+   * Stored comments on a post, oldest first, with the contacts who wrote them, and how
+   * the post can be answered. Nesting is given by `parentCommentId`.
    */
   listComments(input: ListCommentsInput): Promise<CommentThread>;
 
@@ -43,7 +45,8 @@ export interface CommentService {
    * before. If it is not known whether it is out, it rejects with
    * `ReplyOutcomeUnknownError`.
    *
-   * If the post's author is a contact, this also counts as an interaction with them.
+   * This also counts as an interaction with the contact who was answered: the author of
+   * the parent comment, or else the author of the post.
    */
   replyToPost(input: ReplyInput): Promise<UnifiedComment>;
 }
@@ -65,15 +68,23 @@ export function createCommentService(deps: {
   const unrecorded = new Map<string, UnifiedComment>();
 
   /** The reply is already public and recorded, so nothing here may fail it. */
-  async function noteInteraction(userId: string, reply: UnifiedComment): Promise<void> {
+  async function noteInteraction(
+    userId: string,
+    reply: UnifiedComment,
+    parentCommentId: string | null,
+  ): Promise<void> {
+    const contactBehind = async (item: UnifiedComment | UnifiedPost | null) =>
+      item && item.authorHandle !== UNKNOWN_HANDLE
+        ? deps.contacts.findByHandle(userId, {
+            platform: item.platform,
+            handle: item.authorHandle,
+          })
+        : null;
     try {
-      const post = await deps.posts.find(userId, reply.postId);
+      const parent = parentCommentId && (await deps.comments.find(userId, parentCommentId));
       const contact =
-        post &&
-        (await deps.contacts.findByHandle(userId, {
-          platform: post.platform,
-          handle: post.authorHandle,
-        }));
+        (parent && !parent.isOwn && (await contactBehind(parent))) ||
+        (await contactBehind(await deps.posts.find(userId, reply.postId)));
       if (contact) await deps.contacts.recordInteraction(userId, contact.id, reply.publishedAt);
     } catch (error) {
       deps.reportError(error);
@@ -84,13 +95,14 @@ export function createCommentService(deps: {
     userId: string,
     attemptId: string,
     reply: UnifiedComment,
+    { parentCommentId }: ReplyRequest,
   ): Promise<UnifiedComment> {
     unrecorded.set(attemptId, reply);
     await outbox.markSent(attemptId, reply);
     unrecorded.delete(attemptId);
     await deps.comments.saveMany([reply]);
     await outbox.markCompleted(attemptId);
-    await noteInteraction(userId, reply);
+    await noteInteraction(userId, reply, parentCommentId);
     return reply;
   }
 
@@ -113,7 +125,7 @@ export function createCommentService(deps: {
       return (await deps.comments.find(userId, attempt.reply.id)) ?? attempt.reply;
     }
     const reply = attempt.reply ?? unrecorded.get(attempt.id);
-    if (reply) return record(userId, attempt.id, reply);
+    if (reply) return record(userId, attempt.id, reply, request);
     const post = await deps.posts.find(userId, attempt.postId);
     if (!post) throw new NotFoundError('post', attempt.postId);
     throw new ReplyOutcomeUnknownError(post);
@@ -125,9 +137,13 @@ export function createCommentService(deps: {
       const after = decodeCursor(cursor);
       const post = await deps.posts.find(userId, postId);
       if (!post) throw new NotFoundError('post', postId);
-      const rows = await deps.comments.listForPost({ userId, postId, after, limit: limit + 1 });
+      const [rows, unanswered] = await Promise.all([
+        deps.comments.listForPost({ userId, postId, after, limit: limit + 1 }),
+        deps.posts.countUnanswered([postId]),
+      ]);
       return {
         ...toPage(rows, limit, (row) => ({ timestamp: row.publishedAt, id: row.id })),
+        unansweredCount: unanswered.get(postId) ?? 0,
         reply: {
           capability: post.replyCapability,
           connectedAccountId: post.connectedAccountId,
@@ -183,7 +199,7 @@ export function createCommentService(deps: {
         if (error instanceof AuthExpiredError) await deps.accounts.setStatus(account.id, 'expired');
         throw error;
       }
-      return record(userId, attemptId, reply);
+      return record(userId, attemptId, reply, request);
     },
   };
 }

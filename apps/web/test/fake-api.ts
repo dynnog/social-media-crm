@@ -2,6 +2,8 @@ import {
   createContactInputSchema,
   HandleTakenError,
   manualReplyUrl,
+  movePipeline,
+  NOT_IN_PIPELINE,
   replyCapabilityFor,
   stableId,
   type AccountOverview,
@@ -10,8 +12,10 @@ import {
   type ConnectedAccount,
   type ContactDetail,
   type ContactPage,
+  type ContactSummary,
   type CreateContactInput,
   type CrmContact,
+  type FeedPage,
   type FeedPost,
   type FeedSourceType,
   type Platform,
@@ -60,6 +64,8 @@ export function makePost(
     commentCount: 0,
     metrics: { likes: 1_200, shares: null, views: null },
     contact: null,
+    unansweredCount: 0,
+    lastTriagedAt: null,
   };
 }
 
@@ -94,6 +100,9 @@ export const makeContact = (
   tags: [],
   handles: [],
   lastInteractionAt: null,
+  ...NOT_IN_PIPELINE,
+  nextFollowUpAt: null,
+  nextFollowUpNote: null,
   createdAt: '2026-01-15T12:00:00.000Z',
   updatedAt: '2026-01-15T12:00:00.000Z',
   ...overrides,
@@ -136,37 +145,69 @@ export function installFakeApi(data: {
   const requests: { method: string; url: URL; body: unknown; headers: Headers }[] = [];
   const overrides: { path: RegExp; handler: Handler }[] = [];
 
-  const withContact = (post: FeedPost): FeedPost => {
+  /** Post ids, and how many comments they had when they were marked as handled. */
+  const handled = new Map<string, number>();
+
+  const contactOf = (item: FeedPost | UnifiedComment): ContactSummary | null => {
     const match = contacts.find(({ handles }) =>
-      handles.some((h) => h.platform === post.platform && h.handle === post.authorHandle),
+      handles.some((h) => h.platform === item.platform && h.handle === item.authorHandle),
     );
-    return {
-      ...post,
-      contact: match ? { id: match.id, displayName: match.displayName, tags: match.tags } : null,
-    };
+    if (!match) return null;
+    const { id, displayName, tags, pipelineTrack, pipelineStage } = match;
+    return { id, displayName, tags, pipelineTrack, pipelineStage };
   };
+  const commentsOn = (post: FeedPost) => comments.filter((comment) => comment.postId === post.id);
+  /** Simpler than the real rule: only direct answers and later replies to the post count. */
+  const countUnanswered = (post: FeedPost): number =>
+    post.replyCapability === 'deep_link_only'
+      ? 0
+      : commentsOn(post).filter(
+          (comment, index, thread) =>
+            !comment.isOwn &&
+            index >= (handled.get(post.id) ?? 0) &&
+            !thread.some(
+              (other, position) =>
+                other.isOwn &&
+                (other.parentCommentId === comment.id ||
+                  (other.parentCommentId === null && position > index)),
+            ),
+        ).length;
+  const toFeedPost = (post: FeedPost): FeedPost => ({
+    ...post,
+    contact: contactOf(post),
+    commentCount: commentsOn(post).length,
+    unansweredCount: countUnanswered(post),
+  });
 
   /** The real rules for input and handles, so that the forms are tested against them. */
-  const parseContact = (values: unknown, contactId?: string) => {
-    const { displayName, notes, tags, handles } = createContactInputSchema.parse({
+  const parseContact = (values: unknown, current: CrmContact | null = null) => {
+    const { userId: _userId, ...input } = createContactInputSchema.parse({
+      ...current,
       ...(values as CreateContactInput),
       userId: USER_ID,
     });
+    const { handles, nextFollowUpAt = null, nextFollowUpNote = null } = input;
     for (const handle of handles) {
       const owner = contacts.find(
         (contact) =>
-          contact.id !== contactId &&
+          contact.id !== current?.id &&
           contact.handles.some((h) => h.platform === handle.platform && h.handle === handle.handle),
       );
       if (owner) throw new HandleTakenError(handle, owner);
     }
-    return { displayName, notes, tags, handles };
+    return {
+      ...input,
+      ...movePipeline(current ?? NOT_IN_PIPELINE, input),
+      nextFollowUpAt,
+      nextFollowUpNote,
+    };
   };
 
   const listContacts = (params: URLSearchParams): ContactPage => {
     const search = params.get('q')?.toLowerCase() ?? '';
     const tag = params.get('tag');
     const staleDays = params.get('staleDays');
+    const track = params.get('pipelineTrack');
     const items = contacts.filter((contact) => {
       const texts = [contact.displayName, contact.notes, ...contact.handles.map((h) => h.handle)];
       const isStale =
@@ -175,7 +216,10 @@ export function installFakeApi(data: {
       return (
         texts.some((text) => text.toLowerCase().includes(search)) &&
         (!tag || contact.tags.includes(tag)) &&
-        (!staleDays || isStale)
+        (!staleDays || isStale) &&
+        (!track || contact.pipelineTrack === track) &&
+        (!params.has('followUpDue') ||
+          (contact.nextFollowUpAt !== null && Date.parse(contact.nextFollowUpAt) <= Date.now()))
       );
     });
     const start = Number(params.get('cursor') ?? 0);
@@ -198,14 +242,18 @@ export function installFakeApi(data: {
       contacts = contacts.map((other) => (other.id === contact.id ? saved : other));
       return Response.json(saved);
     };
-    if (resource === 'interactions') return save({ lastInteractionAt: new Date().toISOString() });
-    if (method === 'PATCH') return save(parseContact(body, contact.id));
+    const lastInteractionAt = new Date().toISOString();
+    if (resource === 'interactions') return save({ lastInteractionAt });
+    if (resource === 'follow-up') {
+      return save({ lastInteractionAt, nextFollowUpAt: null, nextFollowUpNote: null });
+    }
+    if (method === 'PATCH') return save(parseContact(body, contact));
     if (method === 'DELETE') {
       contacts = contacts.filter((other) => other.id !== contact.id);
       return new Response(null, { status: 204 });
     }
     const recentPosts = data.posts
-      .map(withContact)
+      .map(toFeedPost)
       .filter((post) => post.contact?.id === contact.id);
     return Response.json({ ...contact, recentPosts } satisfies ContactDetail);
   };
@@ -246,25 +294,28 @@ export function installFakeApi(data: {
           const wanted = url.searchParams.get(key);
           return wanted ? posts.filter((post) => post[key] === wanted) : posts;
         },
-        data.posts.map(withContact),
+        data.posts.map(toFeedPost),
       );
       const contactId = url.searchParams.get('contactId');
       const start = Number(url.searchParams.get('cursor') ?? 0);
       const end = start + Number(url.searchParams.get('limit'));
-      const visible = matches.filter((post) => !contactId || post.contact?.id === contactId);
-      const items = visible.slice(start, end).map((post) => ({
-        ...post,
-        commentCount: comments.filter((comment) => comment.postId === post.id).length,
-      }));
-      return Response.json({ items, nextCursor: end < visible.length ? String(end) : null });
+      const matching = matches.filter((post) => !contactId || post.contact?.id === contactId);
+      const waiting = matching.filter((post) => post.unansweredCount > 0);
+      const visible = url.searchParams.has('needsReply') ? waiting : matching;
+      return Response.json({
+        items: visible.slice(start, end),
+        nextCursor: end < visible.length ? String(end) : null,
+        needsReplyCount: waiting.length,
+      } satisfies FeedPage);
     }
 
     const [, postId, resource] = /^\/api\/posts\/([^/]+)\/(\w+)$/.exec(url.pathname) ?? [];
     const post = data.posts.find((candidate) => candidate.id === postId);
     if (post && resource === 'comments') {
       const thread: CommentThread = {
-        items: comments.filter((comment) => comment.postId === post.id),
+        items: commentsOn(post).map((comment) => ({ ...comment, contact: contactOf(comment) })),
         nextCursor: null,
+        unansweredCount: countUnanswered(post),
         reply: {
           capability: post.replyCapability,
           connectedAccountId: post.connectedAccountId,
@@ -274,9 +325,20 @@ export function installFakeApi(data: {
       };
       return Response.json(thread);
     }
+    if (post && resource === 'triage' && method === 'POST') {
+      handled.set(post.id, commentsOn(post).length);
+      return Response.json(toFeedPost(post));
+    }
     if (post && resource === 'replies' && method === 'POST') {
-      const { body: text } = body as { body: string };
-      const reply = makeComment(post, `reply_${comments.length}`, { body: text, isOwn: true });
+      const { body: text, parentCommentId } = body as {
+        body: string;
+        parentCommentId: string | null;
+      };
+      const reply = makeComment(post, `reply_${comments.length}`, {
+        body: text,
+        parentCommentId,
+        isOwn: true,
+      });
       comments.push(reply);
       return Response.json(reply, { status: 201 });
     }

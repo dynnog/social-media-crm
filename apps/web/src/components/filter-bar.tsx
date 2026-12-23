@@ -10,6 +10,7 @@ export const NO_FILTERS: FeedFilters = {
   connectedAccountId: null,
   feedSourceType: null,
   contactId: null,
+  needsReply: null,
 };
 
 function SourceTab(props: { active: boolean; onClick: () => void; children: ReactNode }) {
@@ -30,10 +31,13 @@ function SourceTab(props: { active: boolean; onClick: () => void; children: Reac
 export function FilterBar({
   filters,
   accounts,
+  needsReplyCount,
   onChange,
 }: {
   filters: FeedFilters;
   accounts: ConnectedAccount[];
+  /** Under the other filters. `undefined` while it is loading. */
+  needsReplyCount: number | undefined;
   onChange: (filters: FeedFilters) => void;
 }) {
   const selectable = accounts.filter(
@@ -51,9 +55,29 @@ export function FilterBar({
     });
   };
 
+  const isTriaging = filters.needsReply !== null;
+  const toggleNeedsReply = () =>
+    onChange({
+      ...filters,
+      needsReply: isTriaging ? null : true,
+      // Nothing on the watchlist can be answered here, so the two have no posts in common.
+      feedSourceType: filters.feedSourceType === 'watchlist' ? null : filters.feedSourceType,
+    });
+
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          aria-pressed={isTriaging}
+          onClick={toggleNeedsReply}
+          className={`inline-flex min-h-9 items-center gap-2 rounded-full border border-accent px-3 text-sm font-semibold ${
+            isTriaging ? 'bg-accent text-on-accent' : 'bg-surface text-accent'
+          }`}
+        >
+          Needs reply{' '}
+          {needsReplyCount !== undefined && <span className="tabular-nums">{needsReplyCount}</span>}
+        </button>
         <div role="group" aria-label="Platform" className="flex flex-wrap gap-2">
           <Pill active={filters.platform === null} onClick={() => selectPlatform(null)}>
             All platforms
@@ -100,7 +124,13 @@ export function FilterBar({
           <SourceTab
             key={source}
             active={filters.feedSourceType === source}
-            onClick={() => onChange({ ...filters, feedSourceType: source })}
+            onClick={() =>
+              onChange({
+                ...filters,
+                feedSourceType: source,
+                needsReply: source === 'watchlist' ? null : filters.needsReply,
+              })
+            }
           >
             {SOURCE_LABELS[source]}
           </SourceTab>

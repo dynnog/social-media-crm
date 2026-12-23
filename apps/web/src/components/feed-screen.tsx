@@ -5,7 +5,7 @@ import { useState } from 'react';
 import type { FeedFilters } from '../lib/api-client';
 import { useAccounts, useContact, useFeed } from '../lib/queries';
 import { useCommentDrawer } from './comment-drawer';
-import { NewContactDrawer } from './contacts/contact-drawer';
+import { contactFrom, NewContactDrawer } from './contacts/contact-drawer';
 import { FeedList } from './feed-list';
 import { FilterBar, NO_FILTERS } from './filter-bar';
 import { StatusPanel } from './status-panel';
@@ -44,7 +44,12 @@ export function FeedScreen({ contactId = null }: { contactId?: string | null }) 
     <div className="mx-auto max-w-2xl px-4 pb-10">
       <StatusPanel accounts={accounts.data ?? []} />
       <div className="top-0 z-10 -mx-4 bg-canvas px-4 pt-3 pb-3 sm:sticky">
-        <FilterBar filters={filters} accounts={accounts.data ?? []} onChange={changeFilters} />
+        <FilterBar
+          filters={filters}
+          accounts={accounts.data ?? []}
+          needsReplyCount={feed.data?.pages.at(-1)?.needsReplyCount}
+          onChange={changeFilters}
+        />
         {filters.contactId && (
           <ContactFilter
             contactId={filters.contactId}
@@ -67,6 +72,7 @@ export function FeedScreen({ contactId = null }: { contactId?: string | null }) 
             onOpenComments={openComments}
             onSaveAuthor={setAuthorToSave}
             isFiltered={Object.values(filters).some((filter) => filter !== null)}
+            isTriaging={filters.needsReply !== null}
             onResetFilters={() => changeFilters(NO_FILTERS)}
           />
         ) : (
@@ -77,10 +83,7 @@ export function FeedScreen({ contactId = null }: { contactId?: string | null }) 
       {commentDrawer}
       {authorToSave && (
         <NewContactDrawer
-          initial={{
-            displayName: authorToSave.authorDisplayName,
-            handles: [{ platform: authorToSave.platform, handle: authorToSave.authorHandle }],
-          }}
+          initial={contactFrom(authorToSave)}
           onClose={() => setAuthorToSave(null)}
         />
       )}

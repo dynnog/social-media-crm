@@ -8,9 +8,12 @@ import {
   REPLY_STATUSES,
   SYNC_STATUSES,
   type AiBriefingHighlight,
+  type PipelineStage,
+  type PipelineTrack,
   type SyncState,
   type UnifiedComment,
 } from '@social-crm/core';
+import { sql } from 'drizzle-orm';
 import {
   bigint,
   boolean,
@@ -90,6 +93,11 @@ export const crmContacts = pgTable(
     tags: text('tags').array().notNull().default([]),
     /** Null if never. */
     lastInteractionAt: instant('last_interaction_at'),
+    /** Text, not enums, so that adding a stage needs no migration. Services validate them. */
+    pipelineTrack: text('pipeline_track').$type<PipelineTrack>(),
+    pipelineStage: text('pipeline_stage').$type<PipelineStage>(),
+    nextFollowUpAt: instant('next_follow_up_at'),
+    nextFollowUpNote: text('next_follow_up_note'),
     createdAt: createdAt(),
     updatedAt: instant('updated_at').notNull().defaultNow(),
   },
@@ -97,6 +105,8 @@ export const crmContacts = pgTable(
     // Target of the handles foreign key that keeps a handle's user equal to its contact's.
     unique('crm_contacts_id_user_unique').on(t.id, t.userId),
     index('crm_contacts_user_created_idx').on(t.userId, t.createdAt, t.id),
+    index('crm_contacts_pipeline_idx').on(t.userId, t.pipelineTrack, t.createdAt, t.id),
+    index('crm_contacts_follow_up_idx').on(t.userId, t.nextFollowUpAt, t.id),
   ],
 );
 
@@ -139,6 +149,8 @@ export const unifiedPosts = pgTable(
     authorHandle: text('author_handle').notNull(),
     authorDisplayName: text('author_display_name').notNull(),
     publishedAt: instant('published_at').notNull(),
+    /** Comments stored up to then were marked as handled. */
+    lastTriagedAt: instant('last_triaged_at'),
     createdAt: createdAt(),
   },
   (t) => [
@@ -186,6 +198,8 @@ export const unifiedComments = pgTable(
     }).onDelete('cascade'),
     unique('unified_comments_post_comment_unique').on(t.postId, t.platformCommentId),
     index('unified_comments_thread_idx').on(t.postId, t.publishedAt, t.id),
+    // Finds the user's replies while looking for unanswered comments.
+    index('unified_comments_own_idx').on(t.postId).where(sql`${t.isOwn}`),
     index('unified_comments_parent_idx').on(t.parentCommentId),
   ],
 );

@@ -1,6 +1,6 @@
 import { WATCHLIST_TAG, type CrmContact } from '@social-crm/core';
 import { describeInteraction } from '../../lib/labels';
-import { HandleBadge, TagBadge, WatchlistNote } from './badges';
+import { FollowUpBadge, HandleBadge, StageBadge, TagBadge, WatchlistNote } from './badges';
 
 export function ContactCard({ contact, onOpen }: { contact: CrmContact; onOpen: () => void }) {
   return (
@@ -20,6 +20,10 @@ export function ContactCard({ contact, onOpen }: { contact: CrmContact; onOpen: 
           </button>
         </h2>
         <p className="text-xs text-muted">{describeInteraction(contact.lastInteractionAt)}</p>
+      </div>
+      <div className="flex flex-wrap gap-1.5 empty:hidden">
+        <StageBadge {...contact} />
+        <FollowUpBadge contact={contact} />
       </div>
       {contact.handles.length > 0 && (
         <ul aria-label="Handles" className="flex flex-wrap gap-x-4 gap-y-1">

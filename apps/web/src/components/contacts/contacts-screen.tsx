@@ -8,10 +8,17 @@ import { useCommentDrawer } from '../comment-drawer';
 import { Button, ErrorState, FIELD, Pill, Skeleton } from '../ui';
 import { ContactCard } from './contact-card';
 import { ContactDrawer, NewContactDrawer } from './contact-drawer';
+import { PipelineBoard } from './pipeline-board';
 
 const FOLLOW_UP_DAYS = 14;
 const SEARCH_DELAY_MS = 250;
-const NO_FILTERS: ContactFilters = { search: '', tag: null, staleDays: null };
+const NO_FILTERS: ContactFilters = {
+  search: '',
+  tag: null,
+  staleDays: null,
+  followUpDue: null,
+  pipelineTrack: null,
+};
 
 /** The value once it has stopped changing, so that typing does not send a request per key. */
 function useSettled(value: string): string {
@@ -57,7 +64,15 @@ function ContactFilterBar({
           </Pill>
         ))}
       </div>
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <Pill
+          active={filters.followUpDue !== null}
+          onClick={() =>
+            onChange({ ...filters, followUpDue: filters.followUpDue === null ? true : null })
+          }
+        >
+          Follow-up due
+        </Pill>
         <Pill
           active={filters.staleDays !== null}
           onClick={() =>
@@ -76,13 +91,8 @@ function ContactFilterBar({
   );
 }
 
-export function ContactsScreen({ contactId = null }: { contactId?: string | null }) {
+function ContactList({ onOpenContact }: { onOpenContact: (contactId: string) => void }) {
   const [filters, setFilters] = useState<ContactFilters>(NO_FILTERS);
-  const [openContactId, setOpenContactId] = useState(contactId);
-  const [isCreating, setIsCreating] = useState(false);
-  const accounts = useAccounts();
-  const { openComments, commentDrawer } = useCommentDrawer(accounts.data);
-
   const search = useSettled(filters.search.trim());
   // Clearing the search applies at once.
   const contacts = useContacts({ ...filters, search: filters.search.trim() && search });
@@ -91,16 +101,10 @@ export function ContactsScreen({ contactId = null }: { contactId?: string | null
   const isFiltered = Object.values(filters).some((filter) => filter !== null && filter !== '');
 
   return (
-    <div className="mx-auto max-w-2xl px-4 pb-10">
-      <header className="flex items-center justify-between gap-3 pt-5 pb-4">
-        <h1 className="text-xl font-bold tracking-tight">Contacts</h1>
-        <Button variant="primary" onClick={() => setIsCreating(true)}>
-          New contact
-        </Button>
-      </header>
+    <>
       <ContactFilterBar filters={filters} tags={pages[0]?.tags ?? []} onChange={setFilters} />
 
-      <main className="mt-4">
+      <div className="mt-4">
         {contacts.isError && !contacts.data ? (
           <ErrorState
             title="Couldn't load your contacts"
@@ -132,7 +136,7 @@ export function ContactsScreen({ contactId = null }: { contactId?: string | null
             <ul aria-label="Contacts" className="space-y-3">
               {items.map((contact) => (
                 <li key={contact.id}>
-                  <ContactCard contact={contact} onOpen={() => setOpenContactId(contact.id)} />
+                  <ContactCard contact={contact} onOpen={() => onOpenContact(contact.id)} />
                 </li>
               ))}
             </ul>
@@ -148,6 +152,42 @@ export function ContactsScreen({ contactId = null }: { contactId?: string | null
               </Button>
             )}
           </>
+        )}
+      </div>
+    </>
+  );
+}
+
+const VIEWS = ['List', 'Pipeline'] as const;
+
+export function ContactsScreen({ contactId = null }: { contactId?: string | null }) {
+  const [view, setView] = useState<(typeof VIEWS)[number]>('List');
+  const [openContactId, setOpenContactId] = useState(contactId);
+  const [isCreating, setIsCreating] = useState(false);
+  const accounts = useAccounts();
+  const { openComments, commentDrawer } = useCommentDrawer(accounts.data);
+
+  return (
+    <div className={`mx-auto px-4 pb-10 ${view === 'List' ? 'max-w-2xl' : 'max-w-7xl'}`}>
+      <header className="flex flex-wrap items-center gap-3 pt-5 pb-4">
+        <h1 className="text-xl font-bold tracking-tight">Contacts</h1>
+        <div role="group" aria-label="View" className="flex gap-2">
+          {VIEWS.map((option) => (
+            <Pill key={option} active={option === view} onClick={() => setView(option)}>
+              {option}
+            </Pill>
+          ))}
+        </div>
+        <Button variant="primary" className="ml-auto" onClick={() => setIsCreating(true)}>
+          New contact
+        </Button>
+      </header>
+
+      <main>
+        {view === 'List' ? (
+          <ContactList onOpenContact={setOpenContactId} />
+        ) : (
+          <PipelineBoard onOpenContact={setOpenContactId} />
         )}
       </main>
 

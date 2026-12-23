@@ -17,13 +17,15 @@ import {
   type ContactPage,
   type ContactSummary,
   type CrmContact,
+  type FeedPage,
   type FeedPost,
   type MetricSnapshot,
-  type Page,
   type SyncReport,
+  type ThreadComment,
   type UnifiedComment,
   type UnifiedPost,
 } from './types.js';
+import { PIPELINE_STAGES, PIPELINE_TRACKS } from './pipeline.js';
 import { replyCapabilityFor } from './reply-policy.js';
 
 export const platformSchema = z.enum(PLATFORMS);
@@ -31,6 +33,8 @@ export const feedSourceTypeSchema = z.enum(FEED_SOURCE_TYPES);
 export const mediaTypeSchema = z.enum(MEDIA_TYPES);
 export const replyCapabilitySchema = z.enum(REPLY_CAPABILITIES);
 export const accountStatusSchema = z.enum(ACCOUNT_STATUSES);
+export const pipelineTrackSchema = z.enum(PIPELINE_TRACKS);
+export const pipelineStageSchema = z.enum(PIPELINE_STAGES);
 
 const id = z.uuid();
 const nonEmpty = z.string().trim().min(1);
@@ -87,6 +91,10 @@ export const crmContactSchema = z.object({
     .max(50)
     .overwrite((handles) => uniqueBy(handles, ({ platform, handle }) => `${platform}:${handle}`)),
   lastInteractionAt: isoTimestampSchema.nullable(),
+  pipelineTrack: pipelineTrackSchema.nullable(),
+  pipelineStage: pipelineStageSchema.nullable(),
+  nextFollowUpAt: isoTimestampSchema.nullable(),
+  nextFollowUpNote: z.string().trim().max(1_000).nullable(),
   createdAt: isoTimestampSchema,
   updatedAt: isoTimestampSchema,
 }) satisfies z.ZodType<CrmContact>;
@@ -95,6 +103,8 @@ export const contactSummarySchema = crmContactSchema.pick({
   id: true,
   displayName: true,
   tags: true,
+  pipelineTrack: true,
+  pipelineStage: true,
 }) satisfies z.ZodType<ContactSummary>;
 
 export const unifiedPostSchema = z
@@ -134,12 +144,19 @@ export const unifiedCommentSchema = z.object({
   publishedAt: isoTimestampSchema,
 }) satisfies z.ZodType<UnifiedComment>;
 
-const count = z.int().nonnegative().nullable();
+export const threadCommentSchema = unifiedCommentSchema.extend({
+  contact: contactSummarySchema.nullable(),
+}) satisfies z.ZodType<ThreadComment>;
+
+const total = z.int().nonnegative();
+const count = total.nullable();
 
 export const feedPostSchema = unifiedPostSchema.safeExtend({
-  commentCount: z.int().nonnegative(),
+  commentCount: total,
   metrics: z.object({ likes: count, shares: count, views: count }).nullable(),
   contact: contactSummarySchema.nullable(),
+  unansweredCount: total,
+  lastTriagedAt: isoTimestampSchema.nullable(),
 }) satisfies z.ZodType<FeedPost>;
 
 export const contactDetailSchema = crmContactSchema.extend({
@@ -181,7 +198,8 @@ const nextCursor = z.string().nullable();
 export const feedPageSchema = z.object({
   items: z.array(feedPostSchema),
   nextCursor,
-}) satisfies z.ZodType<Page<FeedPost>>;
+  needsReplyCount: total,
+}) satisfies z.ZodType<FeedPage>;
 
 export const contactPageSchema = z.object({
   items: z.array(crmContactSchema),
@@ -190,8 +208,9 @@ export const contactPageSchema = z.object({
 }) satisfies z.ZodType<ContactPage>;
 
 export const commentThreadSchema = z.object({
-  items: z.array(unifiedCommentSchema),
+  items: z.array(threadCommentSchema),
   nextCursor,
+  unansweredCount: total,
   reply: z.object({
     capability: replyCapabilitySchema,
     connectedAccountId: id,
@@ -206,20 +225,18 @@ export const accountOverviewSchema = connectedAccountSchema.extend({
   lastSync: z.object({ at: isoTimestampSchema, status: syncStatusSchema }).nullable(),
 }) satisfies z.ZodType<AccountOverview>;
 
-const newItems = z.int().nonnegative();
-
 export const syncReportSchema = z.object({
   accounts: z.array(
     z.object({
       connectedAccountId: id,
       status: syncStatusSchema,
-      newPosts: newItems,
-      newComments: newItems,
+      newPosts: total,
+      newComments: total,
       message: z.string().nullable(),
     }),
   ),
-  newPosts: newItems,
-  newComments: newItems,
+  newPosts: total,
+  newComments: total,
   budgetLimited: z.boolean(),
 }) satisfies z.ZodType<SyncReport>;
 
@@ -266,9 +283,14 @@ export const listFeedInputSchema = z.object({
   feedSourceTypes: z.array(feedSourceTypeSchema).min(1).optional(),
   /** Only posts by one of this contact's handles. */
   contactId: id.optional(),
+  /** Only posts with an `unansweredCount` above 0. */
+  needsReply: z.boolean().default(false),
   ...pageInput,
 });
 export type ListFeedInput = z.input<typeof listFeedInputSchema>;
+
+export const triagePostInputSchema = z.object({ userId: id, postId: id });
+export type TriagePostInput = z.input<typeof triagePostInputSchema>;
 
 export const listCommentsInputSchema = z.object({ userId: id, postId: id, ...pageInput });
 export type ListCommentsInput = z.input<typeof listCommentsInputSchema>;
@@ -309,23 +331,36 @@ export const completeOAuthInputSchema = startOAuthInputSchema.extend({
 });
 export type CompleteOAuthInput = z.input<typeof completeOAuthInputSchema>;
 
+/** Any ISO 8601 time with a time zone, normalized to the form used everywhere else. */
+const timestampInput = z.iso
+  .datetime({ offset: true })
+  .refine((value) => Date.parse(value) >= 0, 'Use a time after 1970')
+  .transform((value) => new Date(value).toISOString());
+
+/** The rules between these fields depend on what is stored, so the service checks them. */
+const planInput = {
+  /** `null` takes the contact out of its pipeline, which also clears the stage. */
+  pipelineTrack: pipelineTrackSchema.nullish(),
+  /** Must belong to the track. Left out, a new track starts at its first stage. */
+  pipelineStage: pipelineStageSchema.nullish(),
+  /** `null` cancels the follow-up, which also clears the note. */
+  nextFollowUpAt: timestampInput.nullish(),
+  /** Needs a `nextFollowUpAt`. */
+  nextFollowUpNote: crmContactSchema.shape.nextFollowUpNote.optional(),
+};
+
 export const createContactInputSchema = z.object({
   userId: id,
   displayName: crmContactSchema.shape.displayName,
   notes: crmContactSchema.shape.notes.default(''),
   tags: crmContactSchema.shape.tags.default([]),
   handles: crmContactSchema.shape.handles.default([]),
+  ...planInput,
 });
 export type CreateContactInput = z.input<typeof createContactInputSchema>;
 
 export const getContactInputSchema = z.object({ userId: id, contactId: id });
 export type GetContactInput = z.input<typeof getContactInputSchema>;
-
-/** Any ISO 8601 time with a time zone, normalized to the form used everywhere else. */
-const timestampInput = z.iso
-  .datetime({ offset: true })
-  .refine((value) => Date.parse(value) >= 0, 'Use a time after 1970')
-  .transform((value) => new Date(value).toISOString());
 
 /** Fields left out stay as they are. `handles` and `tags` replace the whole list. */
 export const updateContactInputSchema = getContactInputSchema.extend({
@@ -335,6 +370,7 @@ export const updateContactInputSchema = getContactInputSchema.extend({
   handles: crmContactSchema.shape.handles.optional(),
   /** `null` clears it. */
   lastInteractionAt: timestampInput.nullish(),
+  ...planInput,
 });
 export type UpdateContactInput = z.input<typeof updateContactInputSchema>;
 
@@ -358,6 +394,11 @@ export const listContactsInputSchema = z.object({
   tag: tagSchema.optional(),
   /** Only contacts without an interaction for this many days, longest first. */
   staleDays: z.int().min(1).max(3_650).optional(),
+  pipelineTrack: pipelineTrackSchema.optional(),
+  /** Must belong to the track, if that is given too. */
+  pipelineStage: pipelineStageSchema.optional(),
+  /** Only contacts whose follow-up time has come, earliest first. */
+  followUpDue: z.boolean().default(false),
   ...pageInput,
 });
 export type ListContactsInput = z.input<typeof listContactsInputSchema>;

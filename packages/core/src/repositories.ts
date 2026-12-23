@@ -1,5 +1,6 @@
 import type { CursorPosition } from './pagination.js';
 import type { OAuthProviderName } from './oauth/providers.js';
+import type { PipelinePosition, PipelineStage, PipelineTrack } from './pipeline.js';
 import type {
   AccountOverview,
   AccountStatus,
@@ -12,6 +13,7 @@ import type {
   MetricSnapshot,
   Platform,
   SyncStatus,
+  ThreadComment,
   UnifiedComment,
   UnifiedPost,
 } from './types.js';
@@ -28,13 +30,18 @@ export interface PositionQuery {
   after: CursorPosition | null;
 }
 
-export interface FeedQuery extends PositionQuery {
+export interface FeedFilter {
   userId: string;
   platforms?: readonly Platform[] | undefined;
   connectedAccountIds?: readonly string[] | undefined;
   feedSourceTypes?: readonly FeedSourceType[] | undefined;
   /** Only posts by one of this contact's handles. */
   contactId?: string | undefined;
+}
+
+export interface FeedQuery extends FeedFilter, PositionQuery {
+  /** Only posts with an `unansweredCount` above 0. */
+  needsReply?: boolean | undefined;
 }
 
 /** Ciphertext from a `TokenVault`. Plaintext tokens never reach storage. */
@@ -65,6 +72,15 @@ export interface PostRepository {
   find(userId: string, postId: string): Promise<UnifiedPost | null>;
   /** Ordered by `(publishedAt DESC, id DESC)`. */
   listFeed(query: FeedQuery): Promise<FeedPost[]>;
+  /** How many of the matching posts need a reply. */
+  countNeedingReply(filter: FeedFilter): Promise<number>;
+  /** The `unansweredCount` of each post that has any. */
+  countUnanswered(postIds: readonly string[]): Promise<Map<string, number>>;
+  /**
+   * Marks every comment stored so far as handled. One that is stored later counts as
+   * unanswered again, however old it is. `null` if there is no such post.
+   */
+  markTriaged(userId: string, postId: string): Promise<FeedPost | null>;
   /**
    * Adds or updates posts and returns how many were new. A post found through
    * several sources keeps the closest one: owned, then mention, then watchlist.
@@ -80,7 +96,7 @@ export interface CommentRepository {
   /** Ordered by `(publishedAt ASC, id ASC)`. */
   listForPost(
     query: PositionQuery & { userId: string; postId: string },
-  ): Promise<UnifiedComment[]>;
+  ): Promise<ThreadComment[]>;
   /**
    * Adds or updates comments and returns how many were new. A parent that is not
    * stored is dropped, because platforms do not always return the whole thread.
@@ -88,7 +104,13 @@ export interface CommentRepository {
   saveMany(comments: readonly UnifiedComment[]): Promise<number>;
 }
 
-export interface NewContact {
+/** Follow-up fields are `null` together, except that the note is optional. */
+export interface FollowUp {
+  nextFollowUpAt: IsoTimestamp | null;
+  nextFollowUpNote: string | null;
+}
+
+export interface NewContact extends PipelinePosition, FollowUp {
   userId: string;
   displayName: string;
   notes: string;
@@ -97,7 +119,7 @@ export interface NewContact {
 }
 
 /** Fields left out stay as they are. `handles` and `tags` replace the whole list. */
-export interface ContactChanges {
+export interface ContactChanges extends Partial<PipelinePosition & FollowUp> {
   displayName?: string | undefined;
   notes?: string | undefined;
   tags?: string[] | undefined;
@@ -112,6 +134,10 @@ export interface ContactQuery extends PositionQuery {
   tag?: string | undefined;
   /** Only contacts without an interaction since this time. */
   staleSince?: IsoTimestamp | undefined;
+  pipelineTrack?: PipelineTrack | undefined;
+  pipelineStage?: PipelineStage | undefined;
+  /** Only contacts to follow up with at or before this time. */
+  followUpBy?: IsoTimestamp | undefined;
 }
 
 /** Stands in for "never" when sorting by last interaction, so those contacts come first. */
@@ -120,21 +146,34 @@ export const NEVER_INTERACTED: IsoTimestamp = '1970-01-01T00:00:00.000Z';
 export interface ContactRepository {
   /** Rejects with `HandleTakenError` if another of the user's contacts has one of the handles. */
   create(contact: NewContact): Promise<CrmContact>;
-  /** Like `create`, all or nothing. `null` if there is no such contact. */
-  update(userId: string, contactId: string, changes: ContactChanges): Promise<CrmContact | null>;
+  /**
+   * Like `create`, all or nothing. `decide` gets the stored contact, which cannot change
+   * until the update is done. If it throws, nothing changes. `null` if there is no such
+   * contact.
+   */
+  update(
+    userId: string,
+    contactId: string,
+    decide: (current: CrmContact) => ContactChanges,
+  ): Promise<CrmContact | null>;
   /** Also deletes the handles, but no posts or comments. False if there is no such contact. */
   delete(userId: string, contactId: string): Promise<boolean>;
-  /** Keeps the later of `at` and what is stored. `null` if there is no such contact. */
+  /**
+   * Keeps the later of `at` and what is stored. With `completesFollowUp`, also clears the
+   * follow-up in the same step. `null` if there is no such contact.
+   */
   recordInteraction(
     userId: string,
     contactId: string,
     at: IsoTimestamp,
+    options?: { completesFollowUp?: boolean },
   ): Promise<CrmContact | null>;
   find(userId: string, contactId: string): Promise<CrmContact | null>;
   findByHandle(userId: string, handle: CrmContactHandle): Promise<CrmContact | null>;
   /**
-   * Ordered by `(createdAt DESC, id DESC)`. With `staleSince`, by
-   * `(lastInteractionAt ?? NEVER_INTERACTED, id)` ascending instead.
+   * Ordered by `(createdAt DESC, id DESC)`. With `followUpBy`, by `(nextFollowUpAt, id)`
+   * ascending instead, or else with `staleSince` by `(lastInteractionAt ??
+   * NEVER_INTERACTED, id)` ascending.
    */
   list(query: ContactQuery): Promise<CrmContact[]>;
   /** Every tag in use, in alphabetical order. */

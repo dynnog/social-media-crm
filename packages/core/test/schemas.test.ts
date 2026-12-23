@@ -30,7 +30,7 @@ import {
   type ContactDetail,
   type ContactPage,
   type CrmContact,
-  type FeedPost,
+  type FeedPage,
   type MetricSnapshot,
   type UnifiedComment,
   type UnifiedPost,
@@ -77,6 +77,10 @@ const contact: CrmContact = {
   tags: ['brand'],
   handles: [{ platform: 'x', handle: 'maya' }],
   lastInteractionAt: null,
+  pipelineTrack: 'brand',
+  pipelineStage: 'pitched',
+  nextFollowUpAt: NOW,
+  nextFollowUpNote: 'Send the rates',
   createdAt: NOW,
   updatedAt: NOW,
 };
@@ -88,7 +92,7 @@ it('keeps every schema identical to its domain type', () => {
   expectTypeOf<z.output<typeof unifiedCommentSchema>>().toEqualTypeOf<UnifiedComment>();
   expectTypeOf<z.output<typeof metricSnapshotSchema>>().toEqualTypeOf<MetricSnapshot>();
   expectTypeOf<z.output<typeof aiBriefingSchema>>().toEqualTypeOf<AiBriefing>();
-  expectTypeOf<z.output<typeof feedPageSchema>['items'][number]>().toEqualTypeOf<FeedPost>();
+  expectTypeOf<z.output<typeof feedPageSchema>>().toEqualTypeOf<FeedPage>();
   expectTypeOf<z.output<typeof commentThreadSchema>>().toEqualTypeOf<CommentThread>();
   expectTypeOf<z.output<typeof contactDetailSchema>>().toEqualTypeOf<ContactDetail>();
   expectTypeOf<z.output<typeof contactPageSchema>>().toEqualTypeOf<ContactPage>();
@@ -240,4 +244,30 @@ it('describes every service input as JSON Schema, as MCP tools require', () => {
   ]) {
     expect(z.toJSONSchema(schema, { io: 'input' })).toMatchObject({ type: 'object' });
   }
+});
+
+describe('pipeline and follow-up input', () => {
+  const base = { userId: USER_ID, contactId: contact.id };
+
+  it('normalizes the follow-up time and trims the note', () => {
+    expect(
+      updateContactInputSchema.parse({
+        ...base,
+        nextFollowUpAt: '2026-03-01T09:00:00+02:00',
+        nextFollowUpNote: ' Send the rates ',
+      }),
+    ).toMatchObject({
+      nextFollowUpAt: '2026-03-01T07:00:00.000Z',
+      nextFollowUpNote: 'Send the rates',
+    });
+  });
+
+  it.each([
+    { pipelineTrack: 'sales' },
+    { pipelineStage: 'closed' },
+    { nextFollowUpAt: 'tomorrow' },
+    { nextFollowUpNote: 'x'.repeat(1_001) },
+  ])('rejects %j', (change) => {
+    expect(updateContactInputSchema.safeParse({ ...base, ...change }).success).toBe(false);
+  });
 });

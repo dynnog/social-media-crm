@@ -5,9 +5,11 @@ import { PGlite } from '@electric-sql/pglite';
 import {
   ConflictError,
   HandleTakenError,
+  NOT_IN_PIPELINE,
   stableId,
   type ContactQuery,
   type CrmContactHandle,
+  type NewContact,
   type Repositories,
 } from '@social-crm/core';
 import { eq, sql } from 'drizzle-orm';
@@ -47,8 +49,18 @@ afterAll(() => connection.close());
 beforeEach(() => connection.db.delete(schema.crmContacts).where(eq(schema.crmContacts.userId, USER)));
 
 const x = (handle: string): CrmContactHandle => ({ platform: 'x', handle });
-const add = (displayName: string, fields: { handles?: CrmContactHandle[]; tags?: string[]; notes?: string } = {}) =>
-  contacts.create({ userId: USER, displayName, notes: '', tags: [], handles: [], ...fields });
+const add = (displayName: string, fields: Partial<NewContact> = {}) =>
+  contacts.create({
+    userId: USER,
+    displayName,
+    notes: '',
+    tags: [],
+    handles: [],
+    ...NOT_IN_PIPELINE,
+    nextFollowUpAt: null,
+    nextFollowUpNote: null,
+    ...fields,
+  });
 const names = async (query: Partial<ContactQuery>) =>
   (await contacts.list({ userId: USER, limit: 50, after: null, ...query })).map(
     (contact) => contact.displayName,
@@ -57,7 +69,7 @@ const names = async (query: Partial<ContactQuery>) =>
 describe('changing contacts', () => {
   it('changes only the given fields', async () => {
     const contact = await add('Ana', { handles: [x('ana')], tags: ['vip'], notes: 'Old' });
-    const updated = await contacts.update(USER, contact.id, { notes: 'New' });
+    const updated = await contacts.update(USER, contact.id, () => ({ notes: 'New' }));
     expect(updated).toEqual({ ...contact, notes: 'New', updatedAt: updated?.updatedAt });
     expect(await contacts.find(USER, contact.id)).toEqual(updated);
   });
@@ -65,17 +77,17 @@ describe('changing contacts', () => {
   it('replaces the handles, keeping, adding and removing', async () => {
     const contact = await add('Ana', { handles: [x('ana'), x('old')] });
     const handles: CrmContactHandle[] = [{ platform: 'threads', handle: 'ana' }, x('ana')];
-    expect((await contacts.update(USER, contact.id, { handles }))?.handles).toEqual(handles);
+    expect((await contacts.update(USER, contact.id, () => ({ handles })))?.handles).toEqual(handles);
     expect(await contacts.findByHandle(USER, x('old'))).toBeNull();
-    expect((await contacts.update(USER, contact.id, { handles: [] }))?.handles).toEqual([]);
+    expect((await contacts.update(USER, contact.id, () => ({ handles: [] })))?.handles).toEqual([]);
   });
 
   it('sets and clears the last interaction', async () => {
     const { id } = await add('Ana');
-    const set = await contacts.update(USER, id, { lastInteractionAt: EARLY });
+    const set = await contacts.update(USER, id, () => ({ lastInteractionAt: EARLY }));
     expect(set?.lastInteractionAt).toBe(EARLY);
-    expect((await contacts.update(USER, id, { notes: 'x' }))?.lastInteractionAt).toBe(EARLY);
-    const cleared = await contacts.update(USER, id, { lastInteractionAt: null });
+    expect((await contacts.update(USER, id, () => ({ notes: 'x' })))?.lastInteractionAt).toBe(EARLY);
+    const cleared = await contacts.update(USER, id, () => ({ lastInteractionAt: null }));
     expect(cleared?.lastInteractionAt).toBeNull();
   });
 
@@ -85,13 +97,35 @@ describe('changing contacts', () => {
     expect((await contacts.recordInteraction(USER, id, EARLY))?.lastInteractionAt).toBe(LATE);
   });
 
+  it('decides on what is stored, and changes nothing if that fails', async () => {
+    const contact = await add('Ana', { notes: 'Old', handles: [x('ana')] });
+    await contacts.update(USER, contact.id, (current) => {
+      expect(current).toEqual(contact);
+      return { notes: `${current.notes} and new` };
+    });
+    const refused = contacts.update(USER, contact.id, () => {
+      throw new RangeError('No');
+    });
+    await expect(refused).rejects.toThrow(RangeError);
+    expect((await contacts.find(USER, contact.id))?.notes).toBe('Old and new');
+  });
+
+  it('clears the follow-up only when an interaction completes it', async () => {
+    const plan = { nextFollowUpAt: LATE, nextFollowUpNote: 'Call' };
+    const { id } = await add('Ana', plan);
+    expect(await contacts.recordInteraction(USER, id, EARLY)).toMatchObject(plan);
+    expect(
+      await contacts.recordInteraction(USER, id, LATE, { completesFollowUp: true }),
+    ).toMatchObject({ lastInteractionAt: LATE, nextFollowUpAt: null, nextFollowUpNote: null });
+  });
+
   it('does nothing for a missing contact or one of another user', async () => {
     const { id } = await add('Ana');
     for (const [userId, contactId] of [
       [USER, MISSING],
       [SEED_USER_ID, id],
     ] as const) {
-      expect(await contacts.update(userId, contactId, { notes: 'x' })).toBeNull();
+      expect(await contacts.update(userId, contactId, () => ({ notes: 'x' }))).toBeNull();
       expect(await contacts.recordInteraction(userId, contactId, LATE)).toBeNull();
       expect(await contacts.delete(userId, contactId)).toBe(false);
     }
@@ -113,7 +147,7 @@ describe('a handle that belongs to another contact', () => {
       message: '@ana on X is already linked to Ana',
     });
     await expect(
-      contacts.update(USER, ben.id, { notes: 'New', handles: [x('ben'), x('ana')] }),
+      contacts.update(USER, ben.id, () => ({ notes: 'New', handles: [x('ben'), x('ana')] })),
     ).rejects.toMatchObject({ handle: x('ana'), contact: { id: ana.id } });
 
     expect(await names({})).toEqual(expect.arrayContaining(['Ana', 'Ben']));
@@ -203,6 +237,33 @@ describe('listing contacts', () => {
   });
 });
 
+describe('listing by pipeline and follow-up', () => {
+  beforeEach(async () => {
+    await add('Lead', { pipelineTrack: 'lead', pipelineStage: 'asked', nextFollowUpAt: LATE });
+    await add('Brand', { pipelineTrack: 'brand', pipelineStage: 'pitched', nextFollowUpAt: EARLY });
+    await add('Collab', { pipelineTrack: 'collab', pipelineStage: 'pitched', tags: ['vip'] });
+    await add('Casual', { nextFollowUpAt: '2026-05-01T00:00:00.001Z' });
+  });
+
+  it('filters by track and stage', async () => {
+    expect(await names({ pipelineTrack: 'brand' })).toEqual(['Brand']);
+    expect((await names({ pipelineStage: 'pitched' })).sort()).toEqual(['Brand', 'Collab']);
+    expect(await names({ pipelineTrack: 'collab', pipelineStage: 'pitched' })).toEqual(['Collab']);
+    expect(await names({ pipelineTrack: 'lead', tag: 'vip' })).toEqual([]);
+  });
+
+  it('finds due follow-ups, earliest first, across pages', async () => {
+    expect(await names({ followUpBy: LATE })).toEqual(['Brand', 'Lead']);
+    // Takes precedence over the order of stale contacts.
+    expect(await names({ followUpBy: LATE, staleSince: LATE })).toEqual(['Brand', 'Lead']);
+    const [first] = await contacts.list({ userId: USER, limit: 1, after: null, followUpBy: LATE });
+    expect(
+      await names({ followUpBy: LATE, after: { timestamp: EARLY, id: first?.id ?? '' } }),
+    ).toEqual(['Lead']);
+    expect(await names({ followUpBy: '2026-01-01T00:00:00.000Z' })).toEqual([]);
+  });
+});
+
 it('names the contact behind each author, and filters posts by contact', async () => {
   const query = { userId: SEED_USER_ID, limit: 100, after: null };
   const feed = await repositories.posts.listFeed(query);
@@ -216,7 +277,13 @@ it('names the contact behind each author, and filters posts by contact', async (
   for (const post of feed) {
     expect(post.contact).toEqual(
       expected.some(({ id }) => id === post.id)
-        ? { id: studio, displayName: 'Northlight Studio', tags: ['brand', 'watchlist'] }
+        ? {
+            id: studio,
+            displayName: 'Northlight Studio',
+            tags: ['brand', 'watchlist'],
+            pipelineTrack: 'brand',
+            pipelineStage: 'warming_up',
+          }
         : null,
     );
   }
@@ -250,9 +317,22 @@ it('upgrades a Task 3 database without losing anything', async () => {
       tags: ['vip'],
       handles: [x('kept')],
       lastInteractionAt: null,
+      ...NOT_IN_PIPELINE,
+      nextFollowUpAt: null,
+      nextFollowUpNote: null,
     });
   } finally {
     await pglite.close();
     rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+it('only adds nullable columns and indexes in the pipelines migration', () => {
+  const file = readFileSync(join(migrationsFolder, '0003_crm_pipelines.sql'), 'utf8');
+  const statements = file.split('--> statement-breakpoint').map((statement) => statement.trim());
+  expect(statements.length).toBeGreaterThan(0);
+  for (const statement of statements) {
+    expect(statement).toMatch(/^(ALTER TABLE "\w+" ADD COLUMN|CREATE INDEX) /);
+    expect(statement).not.toMatch(/NOT NULL|DEFAULT/);
   }
 });

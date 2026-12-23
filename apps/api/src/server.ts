@@ -3,6 +3,8 @@ import {
   createContactInputSchema,
   feedSourceTypeSchema,
   OAUTH_PROVIDERS,
+  pipelineStageSchema,
+  pipelineTrackSchema,
   platformSchema,
   recordInteractionInputSchema,
   replyInputSchema,
@@ -43,18 +45,23 @@ const pageQuery = {
   limit: z.coerce.number().optional(),
   cursor: z.string().optional(),
 };
+const flag = z.enum(['true', 'false']).transform((value) => value === 'true').optional();
 const feedQuerySchema = z.object({
   ...pageQuery,
   platform: platformSchema.optional(),
   connectedAccountId: z.string().optional(),
   feedSourceType: feedSourceTypeSchema.optional(),
   contactId: z.string().optional(),
+  needsReply: flag,
 });
 const contactsQuerySchema = z.object({
   ...pageQuery,
   q: z.string().optional(),
   tag: z.string().optional(),
   staleDays: z.coerce.number().optional(),
+  pipelineTrack: pipelineTrackSchema.optional(),
+  pipelineStage: pipelineStageSchema.optional(),
+  followUpDue: flag,
 });
 const contactParamsSchema = z.object({ contactId: z.string() });
 const newContactBodySchema = createContactInputSchema.omit({ userId: true });
@@ -143,6 +150,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       connectedAccountIds: only(query.connectedAccountId),
       feedSourceTypes: only(query.feedSourceType),
       contactId: query.contactId,
+      needsReply: query.needsReply,
     });
   });
 
@@ -168,6 +176,10 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     });
     return reply.status(201).send(comment);
   });
+
+  app.post('/api/posts/:postId/triage', (request) =>
+    services.feed.triagePost({ ...parseInput(postParamsSchema, request.params), userId }),
+  );
 
   app.get('/api/contacts', (request) => {
     const { q, ...query } = parseInput(contactsQuerySchema, request.query);
@@ -205,6 +217,10 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       ...parseInput(contactParamsSchema, request.params),
       userId,
     }),
+  );
+
+  app.post('/api/contacts/:contactId/follow-up/complete', (request) =>
+    services.crm.completeFollowUp({ ...parseInput(contactParamsSchema, request.params), userId }),
   );
 
   app.get('/api/config/capabilities', () => services.oauth.capabilities());

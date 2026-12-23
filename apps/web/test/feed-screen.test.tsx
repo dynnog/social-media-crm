@@ -211,7 +211,7 @@ describe('comment drawer on a post that allows inline replies', () => {
     expect(api.to(/replies/).map(({ url, body }) => [url.pathname, body])).toEqual([
       [
         `/api/posts/${instagramOwned.id}/replies`,
-        { connectedAccountId: instagram.id, body: 'Thanks!' },
+        { connectedAccountId: instagram.id, parentCommentId: null, body: 'Thanks!' },
       ],
     ]);
     expect(within(card).getByLabelText('Open comments, 3')).toBeInTheDocument();
@@ -409,6 +409,10 @@ describe('contacts in the feed', () => {
       notes: '',
       tags: ['vip'],
       handles: [{ platform: 'instagram', handle: 'author' }],
+      pipelineTrack: null,
+      pipelineStage: null,
+      nextFollowUpAt: null,
+      nextFollowUpNote: null,
     });
   });
 
@@ -445,5 +449,202 @@ describe('contacts in the feed', () => {
     await user.click(screen.getByRole('button', { name: 'Show everyone' }));
     await waitFor(() => expect(bodies()).toHaveLength(posts.length));
     expect(window.location.search).toBe('');
+  });
+});
+
+describe('people in the comments', () => {
+  const maya = makeContact('Maya Okafor', {
+    tags: ['vip'],
+    handles: [{ platform: 'instagram', handle: 'maya.makes' }],
+    pipelineTrack: 'lead',
+    pipelineStage: 'asked',
+  });
+  const byMaya = makeComment(instagramOwned, 'c1', {
+    authorHandle: 'maya.makes',
+    authorDisplayName: 'Maya',
+  });
+  const byFan = makeComment(instagramOwned, 'c2');
+  const mine = makeComment(instagramOwned, 'c3', {
+    isOwn: true,
+    parentCommentId: byMaya.id,
+    authorHandle: instagram.handle,
+    authorDisplayName: 'Me',
+  });
+  const withheld = makeComment(instagramOwned, 'c4', {
+    authorHandle: 'unknown',
+    authorDisplayName: 'Hidden',
+  });
+  async function open(body = 'Body of ig_owned') {
+    const comments = [byMaya, byFan, mine, withheld, makeComment(xWatch, 'w1')];
+    const api = installFakeApi({ accounts, posts, comments, contacts: [maya] });
+    const user = renderScreen();
+    const { drawer } = await openDrawer(user, body);
+    await drawer.findAllByRole('listitem');
+    return { api, user, drawer };
+  }
+
+  it('marks those who are contacts, and opens their details on top', async () => {
+    const { user, drawer } = await open();
+    const [first] = drawer.getAllByRole('listitem');
+    const badge = { name: 'Contact: Maya Okafor, Customer / Lead: Asked, VIP' };
+    expect(within(first as HTMLElement).getByRole('button', badge)).toBeInTheDocument();
+    expect(drawer.getAllByRole('button', { name: /^Contact:/ })).toHaveLength(1);
+    await user.click(drawer.getByRole('button', badge));
+    const details = within(await screen.findByRole('dialog', { name: 'Maya Okafor' }));
+    await user.click(details.getByRole('button', { name: 'Close' }));
+    // Back to the comments.
+    expect(await screen.findByRole('dialog', { name: 'Comments' })).toBeInTheDocument();
+  });
+
+  it('saves someone new from a form that is already filled in', async () => {
+    const { api, user, drawer } = await open();
+    const save = drawer.getAllByRole('button', { name: /^Save to CRM/ });
+    expect(save.map((button) => button.getAttribute('aria-label'))).toEqual(['Save to CRM: A Fan']);
+    await user.click(drawer.getByRole('button', { name: 'Save to CRM: A Fan' }));
+    const form = within(await screen.findByRole('dialog', { name: 'New contact' }));
+    expect(form.getByLabelText('Display name')).toHaveValue('A Fan');
+    expect(form.getByLabelText('Platform 1')).toHaveValue('instagram');
+    expect(form.getByLabelText('Handle 1')).toHaveValue('fan');
+    await user.click(form.getByRole('button', { name: 'Save contact' }));
+    expect(await drawer.findByRole('button', { name: 'Contact: A Fan' })).toBeInTheDocument();
+    expect(drawer.queryByRole('button', { name: /^Save to CRM/ })).not.toBeInTheDocument();
+    expect(api.to(/contacts$/).filter(({ method }) => method === 'POST')).toHaveLength(1);
+  });
+
+  it('answers the chosen comment, and the post again after that', async () => {
+    const { api, user, drawer } = await open();
+    expect(drawer.queryByRole('button', { name: 'Reply to Me' })).not.toBeInTheDocument();
+    await user.click(drawer.getByRole('button', { name: 'Reply to A Fan' }));
+    const box = drawer.getByRole('textbox');
+    expect(box).toHaveFocus();
+    expect(box).toHaveAccessibleDescription('Replying to @fan');
+    await user.keyboard('Thanks!');
+    await user.click(drawer.getByRole('button', { name: 'Send reply' }));
+    expect(await drawer.findByText('Reply sent')).toBeInTheDocument();
+    expect(box).not.toHaveAccessibleDescription();
+    await user.type(box, 'Everyone!');
+    await user.click(drawer.getByRole('button', { name: 'Send reply' }));
+    await waitFor(() => expect(api.to(/replies/)).toHaveLength(2));
+    expect(api.to(/replies/).map(({ body }) => body)).toEqual([
+      { connectedAccountId: instagram.id, parentCommentId: byFan.id, body: 'Thanks!' },
+      { connectedAccountId: instagram.id, parentCommentId: null, body: 'Everyone!' },
+    ]);
+  });
+
+  it('keeps the text but takes a new key when the target changes', async () => {
+    const { api, user, drawer } = await open();
+    api.intercept(/replies/, () => apiError(500, 'INTERNAL', 'Down'));
+    const send = async (count: number) => {
+      await user.click(drawer.getByRole('button', { name: 'Send reply' }));
+      await waitFor(() => expect(api.to(/replies/)).toHaveLength(count));
+      await drawer.findByRole('alert');
+    };
+    await user.type(drawer.getByRole('textbox'), 'Hello');
+    await user.click(drawer.getByRole('button', { name: 'Reply to Maya' }));
+    await send(1);
+    await send(2);
+    await user.click(drawer.getByRole('button', { name: /^Cancel, and reply to the post/ }));
+    expect(drawer.queryByRole('alert')).not.toBeInTheDocument();
+    expect(drawer.getByRole('textbox')).toHaveValue('Hello');
+    await send(3);
+    const sent = api.to(/replies/);
+    expect(sent.map(({ body }) => (body as { parentCommentId: unknown }).parentCommentId)).toEqual([
+      byMaya.id,
+      byMaya.id,
+      null,
+    ]);
+    const [first, second, third] = sent.map(({ headers }) => headers.get('idempotency-key'));
+    expect(second).toBe(first);
+    expect(third).not.toBe(first);
+  });
+
+  it('offers no reply to comments on link-only posts, but still saves their authors', async () => {
+    const { drawer } = await open('Body of x_watch');
+    expect(drawer.queryByRole('button', { name: /^Reply to/ })).not.toBeInTheDocument();
+    expect(drawer.getByRole('button', { name: 'Save to CRM: A Fan' })).toBeInTheDocument();
+  });
+});
+
+describe('needs reply', () => {
+  const question = makeComment(instagramOwned, 'c1');
+  const comments = [
+    question,
+    makeComment(instagramOwned, 'c2'),
+    makeComment(studioMention, 'c1'),
+    makeComment(xWatch, 'c1'),
+  ];
+  const toggle = () => screen.getByRole('button', { name: /^Needs reply/ });
+  async function open() {
+    const api = installFakeApi({ accounts, posts, comments });
+    const user = renderScreen();
+    await waitForFeed();
+    return { api, user };
+  }
+
+  it('shows how many posts are waiting, and only those when turned on', async () => {
+    const { api, user } = await open();
+    expect(toggle()).toHaveTextContent('Needs reply 2');
+    expect(screen.getByText('2 comments need a reply')).toBeInTheDocument();
+    expect(screen.getByText('1 comment needs a reply')).toBeInTheDocument();
+    await user.click(toggle());
+    await waitFor(() => expect(bodies()).toEqual(['Body of ig_owned', 'Body of st_mention']));
+    expect(toggle()).toHaveAttribute('aria-pressed', 'true');
+    expect(api.to(/feed/).at(-1)?.url.searchParams.get('needsReply')).toBe('true');
+
+    await user.click(screen.getByRole('button', { name: 'Mentions' }));
+    await waitFor(() => expect(bodies()).toEqual(['Body of st_mention']));
+    // Watchlist posts never need a reply, so choosing them turns it off.
+    await user.click(screen.getByRole('button', { name: 'Watchlist' }));
+    await waitFor(() => expect(bodies()).toEqual(['Body of ig_watch', 'Body of x_watch']));
+    expect(toggle()).toHaveAttribute('aria-pressed', 'false');
+    await user.click(toggle());
+    await waitFor(() => expect(bodies()).toEqual(['Body of ig_owned', 'Body of st_mention']));
+  });
+
+  it('drops a post once it is marked as handled, down to an empty list', async () => {
+    const { api, user } = await open();
+    await user.click(toggle());
+    await waitFor(() => expect(bodies()).toHaveLength(2));
+    const card = within((await waitForFeed())[0] as HTMLElement);
+    await user.click(card.getByRole('button', { name: 'Mark handled' }));
+    await waitFor(() => expect(bodies()).toEqual(['Body of st_mention']));
+    expect(api.to(/triage$/).map(({ url }) => url.pathname)).toEqual([
+      `/api/posts/${instagramOwned.id}/triage`,
+    ]);
+    expect(toggle()).toHaveTextContent('Needs reply 1');
+
+    await user.click(screen.getByRole('button', { name: 'Mark handled' }));
+    expect(await screen.findByText("You're all caught up")).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Show all posts' }));
+    await waitFor(() => expect(bodies()).toHaveLength(posts.length));
+  });
+
+  it('can be marked in the comment drawer, and explains a failure', async () => {
+    const { api, user } = await open();
+    const { drawer } = await openDrawer(user, 'Body of ig_owned');
+    const button = await drawer.findByRole('button', { name: 'Mark handled' });
+    const restore = api.intercept(/triage$/, () => apiError(404, 'NOT_FOUND', 'No post.'));
+    await user.click(button);
+    expect(await drawer.findByRole('alert')).toHaveTextContent("Couldn't mark it as handled. No post.");
+    restore();
+    await user.click(button);
+    await waitFor(() => expect(button).not.toBeInTheDocument());
+    expect(toggle()).toHaveTextContent('Needs reply 1');
+  });
+
+  it('counts down as comments are answered', async () => {
+    const { user } = await open();
+    const { card, drawer } = await openDrawer(user, 'Body of ig_owned');
+    const reply = async () => {
+      await user.keyboard('Thanks!');
+      await user.click(drawer.getByRole('button', { name: 'Send reply' }));
+    };
+    await user.click((await drawer.findAllByRole('button', { name: 'Reply to A Fan' }))[0] as HTMLElement);
+    await reply();
+    expect(await drawer.findByText('1 comment needs a reply')).toBeInTheDocument();
+    await user.click(drawer.getByRole('textbox'));
+    await reply();
+    await waitFor(() => expect(drawer.queryByText(/needs? a reply$/)).not.toBeInTheDocument());
+    expect(within(card).queryByText(/needs? a reply$/)).not.toBeInTheDocument();
   });
 });

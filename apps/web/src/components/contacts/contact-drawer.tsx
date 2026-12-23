@@ -1,4 +1,4 @@
-import type { FeedPost } from '@social-crm/core';
+import { NOT_IN_PIPELINE, type FeedPost } from '@social-crm/core';
 import { useState } from 'react';
 import type { ContactValues } from '../../lib/api-client';
 import { useContact, useCreateContact, useUpdateContact } from '../../lib/queries';
@@ -6,7 +6,23 @@ import { Drawer, ErrorState, Skeleton } from '../ui';
 import { ContactDetails } from './contact-details';
 import { ContactForm } from './contact-form';
 
-const EMPTY: ContactValues = { displayName: '', notes: '', tags: [], handles: [] };
+const EMPTY: ContactValues = {
+  displayName: '',
+  notes: '',
+  tags: [],
+  handles: [],
+  ...NOT_IN_PIPELINE,
+  nextFollowUpAt: null,
+  nextFollowUpNote: null,
+};
+
+/** Fills in the form for the author of a post or comment. */
+export const contactFrom = (
+  item: Pick<FeedPost, 'platform' | 'authorHandle' | 'authorDisplayName'>,
+): Partial<ContactValues> => ({
+  displayName: item.authorDisplayName,
+  handles: [{ platform: item.platform, handle: item.authorHandle }],
+});
 
 function NewContactForm({ initial, onDone }: { initial: ContactValues; onDone: () => void }) {
   const create = useCreateContact(onDone);

@@ -1,5 +1,16 @@
-import { crmContactHandleSchema, tagSchema, WATCHLIST_TAG, type Platform } from '@social-crm/core';
-import { useState } from 'react';
+import {
+  crmContactHandleSchema,
+  firstStageOf,
+  PIPELINE_STAGE_LABELS,
+  PIPELINE_TRACK_LABELS,
+  PIPELINE_TRACKS,
+  stagesOf,
+  tagSchema,
+  WATCHLIST_TAG,
+  type PipelinePosition,
+  type Platform,
+} from '@social-crm/core';
+import { useRef, useState } from 'react';
 import type { ContactValues } from '../../lib/api-client';
 import { AVAILABLE_PLATFORMS, PLATFORM_LABELS, SUGGESTED_TAGS, tagLabel } from '../../lib/labels';
 import { Button, FIELD, Pill } from '../ui';
@@ -158,6 +169,62 @@ function HandleEditor({
   );
 }
 
+function PipelineEditor({
+  position: { pipelineTrack, pipelineStage },
+  onChange,
+}: {
+  position: PipelinePosition;
+  onChange: (position: PipelinePosition) => void;
+}) {
+  return (
+    <fieldset>
+      <legend className="text-sm font-semibold">Pipeline (optional)</legend>
+      <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+        <select
+          aria-label="Pipeline"
+          value={pipelineTrack ?? ''}
+          onChange={(event) => {
+            const track = PIPELINE_TRACKS.find((option) => option === event.target.value) ?? null;
+            onChange({ pipelineTrack: track, pipelineStage: track && firstStageOf(track) });
+          }}
+          className={FIELD}
+        >
+          <option value="">Not in a pipeline</option>
+          {PIPELINE_TRACKS.map((track) => (
+            <option key={track} value={track}>
+              {PIPELINE_TRACK_LABELS[track]}
+            </option>
+          ))}
+        </select>
+        {pipelineTrack && (
+          <select
+            aria-label="Stage"
+            value={pipelineStage ?? ''}
+            onChange={(event) => {
+              const stage = stagesOf(pipelineTrack).find((option) => option === event.target.value);
+              if (stage) onChange({ pipelineTrack, pipelineStage: stage });
+            }}
+            className={FIELD}
+          >
+            {stagesOf(pipelineTrack).map((stage) => (
+              <option key={stage} value={stage}>
+                {PIPELINE_STAGE_LABELS[stage]}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+    </fieldset>
+  );
+}
+
+/** As a `datetime-local` input has it: local time, to the minute. */
+function toLocalInput(timestamp: string | null): string {
+  if (!timestamp) return '';
+  const date = new Date(timestamp);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
 export function ContactForm({
   initial,
   submitLabel,
@@ -182,6 +249,15 @@ export function ContactForm({
       ? initial.handles.map(({ platform, handle }) => newRow(platform, handle))
       : [newRow()],
   );
+  const [position, setPosition] = useState<PipelinePosition>({
+    pipelineTrack: initial.pipelineTrack,
+    pipelineStage: initial.pipelineStage,
+  });
+  const initialFollowUpAt = toLocalInput(initial.nextFollowUpAt);
+  const [followUpAt, setFollowUpAt] = useState(initialFollowUpAt);
+  const [followUpNote, setFollowUpNote] = useState(initial.nextFollowUpNote ?? '');
+  const [followUpError, setFollowUpError] = useState('');
+  const followUpInput = useRef<HTMLInputElement>(null);
   const [showsErrors, setShowsErrors] = useState(false);
   const used = rows.filter((row) => !isBlank(row));
 
@@ -192,15 +268,28 @@ export function ContactForm({
       onSubmit={(event) => {
         event.preventDefault();
         if (isSaving) return;
-        if (displayName.trim() === '' || !used.every(isValid)) {
+        // A half-typed date reads as empty, but the browser knows.
+        const dateError = followUpInput.current?.validity.badInput
+          ? 'Enter the whole date and time.'
+          : followUpNote.trim() !== '' && followUpAt === ''
+            ? 'Choose when to follow up, or remove the note.'
+            : '';
+        setFollowUpError(dateError);
+        if (displayName.trim() === '' || !used.every(isValid) || dateError) {
           setShowsErrors(true);
           return;
         }
+        // Unchanged, so keep the seconds that the input does not show.
+        const isSameTime = followUpAt === initialFollowUpAt;
+        const chosenTime = followUpAt === '' ? null : new Date(followUpAt).toISOString();
         onSubmit({
           displayName,
           notes,
           tags: addTags(tags, tagText),
           handles: used.map(({ platform, handle }) => ({ platform, handle })),
+          ...position,
+          nextFollowUpAt: isSameTime ? initial.nextFollowUpAt : chosenTime,
+          nextFollowUpNote: followUpNote.trim() || null,
         });
       }}
     >
@@ -237,6 +326,39 @@ export function ContactForm({
             <WatchlistNote platforms={used.map((row) => row.platform)} />
           )}
         </div>
+        <PipelineEditor position={position} onChange={setPosition} />
+        <fieldset>
+          <legend className="text-sm font-semibold">Follow-up (optional)</legend>
+          <label htmlFor="contact-follow-up" className="mt-2 block text-sm text-muted">
+            Date and time
+          </label>
+          <input
+            id="contact-follow-up"
+            ref={followUpInput}
+            type="datetime-local"
+            value={followUpAt}
+            aria-invalid={followUpError !== ''}
+            aria-describedby="contact-follow-up-error"
+            onChange={(event) => {
+              setFollowUpAt(event.target.value);
+              setFollowUpError('');
+            }}
+            className={`${FIELD} mt-1`}
+          />
+          <p id="contact-follow-up-error" className="mt-1 text-sm text-danger empty:hidden">
+            {followUpError}
+          </p>
+          <label htmlFor="contact-follow-up-note" className="mt-2 block text-sm text-muted">
+            What to follow up on
+          </label>
+          <input
+            id="contact-follow-up-note"
+            maxLength={1_000}
+            value={followUpNote}
+            onChange={(event) => setFollowUpNote(event.target.value)}
+            className={`${FIELD} mt-1`}
+          />
+        </fieldset>
         <div>
           <label htmlFor="contact-notes" className="text-sm font-semibold">
             Private notes

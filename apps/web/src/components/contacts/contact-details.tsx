@@ -1,11 +1,17 @@
-import { WATCHLIST_TAG, type ContactDetail, type FeedPost } from '@social-crm/core';
+import {
+  PIPELINE_TRACK_LABELS,
+  WATCHLIST_TAG,
+  type ContactDetail,
+  type FeedPost,
+} from '@social-crm/core';
 import Link from 'next/link';
 import { useState } from 'react';
 import { describeInteraction, formatTime, PLATFORM_LABELS } from '../../lib/labels';
-import { useDeleteContact, useRecordInteraction } from '../../lib/queries';
+import { useCompleteFollowUp, useDeleteContact, useRecordInteraction } from '../../lib/queries';
 import { PlatformIcon } from '../platform-icon';
 import { Button } from '../ui';
-import { HandleBadge, TagBadge, WatchlistNote } from './badges';
+import { FollowUpBadge, HandleBadge, TagBadge, WatchlistNote } from './badges';
+import { StageSelect } from './stage-select';
 
 const HEADING = 'text-sm font-semibold';
 
@@ -23,6 +29,43 @@ function LastInteraction({ contact }: { contact: ContactDetail }) {
         {interaction.isSuccess && 'Interaction logged.'}
         {interaction.isError && `Couldn't log it. ${interaction.error.message}`}
       </p>
+    </section>
+  );
+}
+
+function FollowUpReminder({ contact }: { contact: ContactDetail }) {
+  const complete = useCompleteFollowUp(contact.id);
+  if (!contact.nextFollowUpAt) {
+    return complete.isSuccess ? (
+      <p role="status" className="text-sm text-muted">
+        Follow-up completed.
+      </p>
+    ) : null;
+  }
+  return (
+    <section aria-label="Follow-up" className="rounded-xl border border-line p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <FollowUpBadge contact={contact} />
+        <time dateTime={contact.nextFollowUpAt} className="text-sm text-muted">
+          {formatTime(contact.nextFollowUpAt)}
+        </time>
+      </div>
+      {contact.nextFollowUpNote && (
+        <p className="mt-2 text-sm break-words whitespace-pre-wrap">{contact.nextFollowUpNote}</p>
+      )}
+      {complete.isError && (
+        <p role="alert" className="mt-2 text-sm text-danger">
+          Couldn't complete it. {complete.error.message}
+        </p>
+      )}
+      <Button
+        variant="primary"
+        className="mt-3"
+        disabled={complete.isPending}
+        onClick={() => complete.mutate()}
+      >
+        Complete follow-up
+      </Button>
     </section>
   );
 }
@@ -136,7 +179,16 @@ export function ContactDetails({
   return (
     <>
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
+        <FollowUpReminder contact={contact} />
         <LastInteraction contact={contact} />
+        {contact.pipelineTrack && (
+          <section>
+            <h3 className={HEADING}>{PIPELINE_TRACK_LABELS[contact.pipelineTrack]}</h3>
+            <div className="mt-2">
+              <StageSelect contact={contact} />
+            </div>
+          </section>
+        )}
         <section>
           <h3 className={HEADING}>Handles</h3>
           {contact.handles.length === 0 ? (
