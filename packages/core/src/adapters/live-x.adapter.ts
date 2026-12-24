@@ -98,6 +98,7 @@ type XList = z.infer<typeof listSchema>;
 
 const followingSchema = z.object({
   data: z.array(userSchema.extend({ description: z.string().optional() })).default([]),
+  meta: z.object({ next_token: z.string().optional() }).default({}),
 });
 
 const problemSchema = z.object({
@@ -233,7 +234,9 @@ export class LiveXAdapter implements PlatformAdapter {
       true,
       'Reconnect this X account first. Its login is from before this app could ask for whom you follow.',
     );
-    const { data } = parseBody('x', followingSchema, response.body);
+    const { data, meta } = parseBody('x', followingSchema, response.body);
+    // Fewer than were paid for, and no more pages: that was everyone, not the budget's doing.
+    const isEveryone = data.length < granted && meta.next_token === undefined;
     await query.budget.release(Math.max(granted - data.length, 0));
     return {
       accounts: data.map((user) => ({
@@ -241,7 +244,7 @@ export class LiveXAdapter implements PlatformAdapter {
         displayName: user.name.trim() || user.username,
         bio: user.description?.trim() ?? '',
       })),
-      budgetLimited: granted < query.limit,
+      budgetLimited: granted < query.limit && !isEveryone,
     };
   }
 

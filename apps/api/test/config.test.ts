@@ -58,6 +58,53 @@ describe('readConfig', () => {
   });
 });
 
+describe('letting a phone in', () => {
+  const MOBILE_API_TOKEN = 'test-phone-0123456789-abcdefghijklm';
+
+  it('only listens on this computer unless told otherwise', () => {
+    expect(readConfig({ API_HOST: '', MOBILE_API_TOKEN: '' })).toMatchObject({
+      host: 'localhost',
+      mobileToken: undefined,
+      allowAndroidEmulator: false,
+    });
+    for (const API_HOST of ['localhost', '127.0.0.1', '127.0.0.2', '::1']) {
+      expect(readConfig({ API_HOST }).host).toBe(API_HOST);
+    }
+    expect(readConfig({ ALLOW_ANDROID_EMULATOR_HOST: 'true' }).allowAndroidEmulator).toBe(true);
+  });
+
+  it.each(['0.0.0.0', '::', '192.168.1.20', '10.0.2.2', '128.0.0.1', 'my-computer', '127.evil.example'])(
+    'refuses to listen on %s without a token',
+    (API_HOST) => {
+      expect(() => readConfig({ API_HOST })).toThrow(ConfigError);
+      expect(() => readConfig({ API_HOST })).toThrow(/MOBILE_API_TOKEN/);
+      expect(readConfig({ API_HOST, MOBILE_API_TOKEN })).toMatchObject({
+        host: API_HOST,
+        mobileToken: MOBILE_API_TOKEN,
+      });
+    },
+  );
+
+  it.each([MOBILE_API_TOKEN.slice(0, 31), 'x'.repeat(40), `${MOBILE_API_TOKEN} with spaces`])(
+    'refuses the weak token %j, without repeating it',
+    (token) => {
+      for (const API_HOST of ['localhost', '0.0.0.0']) {
+        const attempt = () => readConfig({ API_HOST, MOBILE_API_TOKEN: token });
+        expect(attempt).toThrow(ConfigError);
+        expect(attempt).toThrow(/MOBILE_API_TOKEN/);
+        expect(attempt).not.toThrow(token);
+      }
+    },
+  );
+
+  it.each(['http://0.0.0.0', '0.0.0.0:4000', 'a b', '*'])(
+    'refuses the address %s',
+    (API_HOST) => {
+      expect(() => readConfig({ API_HOST, MOBILE_API_TOKEN })).toThrow(/API_HOST/);
+    },
+  );
+});
+
 describe('addresses', () => {
   it.each(['META_REDIRECT_URI', 'THREADS_REDIRECT_URI', 'X_REDIRECT_URI'])(
     'rejects a malformed %s, naming the setting but not the value',

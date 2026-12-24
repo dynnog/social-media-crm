@@ -128,13 +128,14 @@ export function createCrmService(deps: {
 }): CrmService {
   const { accounts, contacts, posts, now } = deps;
 
-  /** Leaves everyone alone who is already a contact, and repeats in the list. */
+  /** Leaves everyone alone who is already a contact. In the list, the first of a handle counts. */
   async function importPeople(
     userId: string,
     people: readonly { handle: CrmContactHandle; displayName: string; notes: string }[],
     tags: string[] = [],
   ): Promise<{ imported: number; skipped: number }> {
-    const unique = [...new Map(people.map((person) => [person.handle.handle, person])).values()];
+    const seen = new Set<string>();
+    const unique = people.filter(({ handle: { handle } }) => !seen.has(handle) && seen.add(handle));
     const imported = await contacts.createMissing(
       unique.map(({ handle, displayName, notes }) => ({
         ...parseInput(createContactInputSchema, {
@@ -284,7 +285,7 @@ export function createCrmService(deps: {
 
     async importLinkedInCsv(input) {
       const { userId, csv } = parseInput(importLinkedInCsvInputSchema, input);
-      const { connections, invalid, totalRows } = parseLinkedInConnections(csv);
+      const { connections, duplicates, invalid, totalRows } = parseLinkedInConnections(csv);
       const result = await importPeople(
         userId,
         connections.map(({ handle, displayName, headline }) => ({
@@ -293,7 +294,7 @@ export function createCrmService(deps: {
           notes: headline,
         })),
       );
-      return { ...result, invalid, totalRows };
+      return { ...result, skipped: result.skipped + duplicates, invalid, totalRows };
     },
 
     async importXFollowing(input) {

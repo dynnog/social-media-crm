@@ -33,6 +33,7 @@ describe('parseLinkedInConnections', () => {
         { displayName: 'José García', handle: 'josé-garcía', headline: 'Founder' },
         { displayName: 'Li', handle: 'li', headline: 'Acme' },
       ],
+      duplicates: 0,
       invalid: 0,
       totalRows: 3,
     });
@@ -75,6 +76,20 @@ describe('parseLinkedInConnections', () => {
     expect(result).toMatchObject({ invalid: bad.length + 2, totalRows: bad.length + 4 });
   });
 
+  it('takes the first row of a profile, and counts the later ones', () => {
+    const again = 'Second,Name,https://linkedin.com/in/ANA/,,Other,Boss,02 Jan 2026';
+    const result = parseLinkedInConnections(file(row('Ana'), row('Bo'), again, again));
+    expect(result).toEqual({
+      connections: [
+        { displayName: 'Ana Doe', handle: 'ana', headline: 'Engineer at Acme' },
+        { displayName: 'Bo Doe', handle: 'bo', headline: 'Engineer at Acme' },
+      ],
+      duplicates: 2,
+      invalid: 0,
+      totalRows: 4,
+    });
+  });
+
   it('leaves out what a database cannot store, and falls back to the handle as the name', () => {
     const csv = file(`A\u0000na,\u0007,https://www.linkedin.com/in/ana,,,,`, ',,https://www.linkedin.com/in/no-name,,,,');
     expect(parseLinkedInConnections(csv).connections.map(({ displayName }) => displayName)).toEqual([
@@ -97,7 +112,12 @@ describe('parseLinkedInConnections', () => {
   });
 
   it('accepts a header without any rows', () => {
-    expect(parseLinkedInConnections(HEADER)).toEqual({ connections: [], invalid: 0, totalRows: 0 });
+    expect(parseLinkedInConnections(HEADER)).toEqual({
+      connections: [],
+      duplicates: 0,
+      invalid: 0,
+      totalRows: 0,
+    });
   });
 });
 

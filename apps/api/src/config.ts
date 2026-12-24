@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -9,6 +10,7 @@ import {
   type TokenVault,
 } from '@social-crm/core';
 import { z } from 'zod';
+import { CREATE_TOKEN, strongTokenSchema } from './access-token.js';
 import {
   DEFAULT_BRIEFING_SCHEDULE,
   DEFAULT_WATCHLIST_WINDOW_DAYS,
@@ -35,6 +37,10 @@ const countSchema = (fallback: number) =>
     .transform((value) => Number(value ?? fallback))
     .pipe(z.int('must be a whole number').nonnegative());
 
+const flagSchema = optional
+  .pipe(z.enum(['true', 'false']).default('false'))
+  .transform((value) => value === 'true');
+
 const webUrl = z.url({ protocol: /^https?$/, error: 'must be an http or https URL' });
 
 /** As browsers send it in the `Origin` header: no path and no trailing slash. */
@@ -43,6 +49,17 @@ const originSchema = z
   .trim()
   .pipe(webUrl)
   .transform((url) => new URL(url).origin);
+
+/** An address or name to listen on, without a port. */
+const hostSchema = z
+  .string()
+  .toLowerCase()
+  .refine((host) => isIP(host) > 0 || /^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(host), {
+    error: 'must be an address or a name, without http:// or a port',
+  });
+/** Whether nobody but programs on this computer can connect to it. */
+const isLoopbackHost = (host: string): boolean =>
+  host === 'localhost' || host === '::1' || (isIP(host) === 4 && host.startsWith('127.'));
 
 const LOCAL_TIME_ZONE = 'local';
 
@@ -63,7 +80,10 @@ const databaseEnvSchema = z.object({
 });
 
 const envSchema = databaseEnvSchema.extend({
+  API_HOST: optional.pipe(hostSchema.default('localhost')),
   API_PORT: optional.transform((port) => port ?? '4000').pipe(portSchema),
+  MOBILE_API_TOKEN: optional.pipe(strongTokenSchema().optional()),
+  ALLOW_ANDROID_EMULATOR_HOST: flagSchema,
   WEB_ORIGINS: optional
     .transform((origins) => (origins ?? 'http://localhost:3000,http://127.0.0.1:3000').split(','))
     .pipe(z.array(originSchema)),
@@ -89,9 +109,7 @@ const envSchema = databaseEnvSchema.extend({
   ANTHROPIC_MAX_TOKENS: optional
     .transform((value) => Number(value ?? 4_096))
     .pipe(z.int('must be a whole number').min(256).max(64_000)),
-  BRIEFING_SCHEDULE_ENABLED: optional
-    .pipe(z.enum(['true', 'false']).default('false'))
-    .transform((value) => value === 'true'),
+  BRIEFING_SCHEDULE_ENABLED: flagSchema,
   BRIEFING_SCHEDULE_HOUR: optional
     .transform((value) => Number(value ?? DEFAULT_BRIEFING_SCHEDULE.hour))
     .pipe(z.int('must be a whole number').min(0).max(23)),
@@ -133,7 +151,13 @@ export type DatabaseTarget =
   | { kind: 'pglite'; dataDir: string };
 
 export interface Config {
+  /** Where the API listens. Only on this computer, unless there is a `mobileToken`. */
+  host: string;
   port: number;
+  /** With this, a phone may use the API. Without it, only programs on this computer may. */
+  mobileToken?: string | undefined;
+  /** Whether the Android emulator, which has its own name for this computer, may too. */
+  allowAndroidEmulator: boolean;
   allowedOrigins: string[];
   database: DatabaseTarget;
   platforms: PlatformConfig;
@@ -229,8 +253,17 @@ export function readDatabaseConfig(env: RawEnv): DatabaseTarget {
 
 export function readConfig(env: RawEnv): Config {
   const parsed = parseEnv(envSchema, env);
+  if (!isLoopbackHost(parsed.API_HOST) && !parsed.MOBILE_API_TOKEN) {
+    throw new ConfigError(
+      'API_HOST lets other devices connect, so it needs MOBILE_API_TOKEN: without one, anybody ' +
+        `on your network could use your accounts. ${CREATE_TOKEN}`,
+    );
+  }
   return {
+    host: parsed.API_HOST,
     port: parsed.API_PORT,
+    mobileToken: parsed.MOBILE_API_TOKEN,
+    allowAndroidEmulator: parsed.ALLOW_ANDROID_EMULATOR_HOST,
     allowedOrigins: parsed.WEB_ORIGINS,
     database: readDatabaseConfig(env),
     platforms: readPlatforms(parsed),

@@ -257,6 +257,8 @@ describe('POST /api/contacts/import/linkedin-csv', () => {
       lastInteractionAt: null,
     });
     expect(JSON.stringify(await contacts())).not.toContain('ana@example.com');
+    // The first of two rows with the same profile.
+    expect((await contacts('&q=bo-li')).map(({ displayName }) => displayName)).toEqual(['Bo Li']);
   });
 
   it('adds nothing the second time, and never changes a contact', async () => {
@@ -345,6 +347,13 @@ describe('POST /api/contacts/import/x-following', () => {
     if (xReadLimits.perDay > 3) return;
     expect(await imported()).toEqual({ imported: 0, skipped: 0, budgetLimited: true });
     expect(await readsToday()).toBe(3);
+  });
+
+  it('does not blame a limit that left room for everyone', async () => {
+    await app.close();
+    await start({ xReadLimits: { perSync: 20, perDay: 100 } });
+    expect(await imported({ limit: 50 })).toEqual({ imported: 4, skipped: 1, budgetLimited: false });
+    expect(await readsToday()).toBe(5);
   });
 
   it('shares the limit for the day with sync', async () => {

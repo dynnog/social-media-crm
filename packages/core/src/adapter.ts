@@ -59,7 +59,7 @@ export interface FollowingQuery {
 
 export interface FollowingList {
   accounts: FollowedAccount[];
-  /** True if the budget left room for fewer than `limit`. */
+  /** True if the budget may have left some out, not if the account follows fewer than `limit`. */
   budgetLimited: boolean;
 }
 

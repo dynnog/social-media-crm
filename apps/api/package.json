@@ -13,6 +13,11 @@
       "@social-crm/source": "./src/config.ts",
       "types": "./dist/config.d.ts",
       "default": "./dist/config.js"
+    },
+    "./access-token": {
+      "@social-crm/source": "./src/access-token.ts",
+      "types": "./dist/access-token.d.ts",
+      "default": "./dist/access-token.js"
     }
   },
   "scripts": {

@@ -392,6 +392,33 @@ describe('adding many contacts', () => {
     expect(await contacts.createMissing([person('Maya', [x('mayamakes')])])).toBe(1);
   });
 
+  it('asks the database only for the same handles of the same user and platform', async () => {
+    const statements: { text: string; params: unknown[] }[] = [];
+    const client = new PGlite();
+    const db = drizzle(client, {
+      schema,
+      logger: { logQuery: (text, params) => statements.push({ text, params }) },
+    });
+    await migrate(db, { migrationsFolder });
+    await seedDatabase(db);
+    const repository = createRepositories(db).contacts;
+    statements.length = 0;
+    // The demo user has her on X, not on LinkedIn.
+    const maya: CrmContactHandle = { platform: 'linkedin', handle: 'mayamakes' };
+    const list = [
+      { ...person('Maya', [x('mayamakes')]), userId: SEED_USER_ID },
+      { ...person('Namesake', [maya, x('namesake')]), userId: SEED_USER_ID },
+    ];
+    expect(await repository.createMissing(list)).toBe(1);
+    expect((await repository.findByHandle(SEED_USER_ID, maya))?.displayName).toBe('Namesake');
+    const lookup = statements.find(({ text }) => text.startsWith('select'));
+    expect(lookup?.text).toMatch(/"user_id" = .+"platform" = .+"handle" in/);
+    expect(lookup?.params).toEqual(
+      expect.arrayContaining([SEED_USER_ID, 'x', 'linkedin', 'mayamakes', 'namesake']),
+    );
+    await client.close();
+  });
+
   it('handles as many as an import may have', async () => {
     const many = Array.from({ length: 2_000 }, (_, index) => person(`P${index}`, [x(`p${index}`)]));
     expect(await contacts.createMissing(many)).toBe(2_000);

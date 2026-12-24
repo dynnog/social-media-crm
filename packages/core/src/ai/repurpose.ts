@@ -30,8 +30,12 @@ export const MAX_SOURCE_CHARACTERS = 40_000;
 
 const X_LINK_LENGTH = 23;
 const LINK = /https?:\/\/\S+/gi;
-const EMOJI = /\p{Extended_Pictographic}|\p{Regional_Indicator}/u;
-const segmenter = new Intl.Segmenter();
+/**
+ * One emoji as a reader sees it: a flag, or a picture with its skin tone, and with others
+ * joined to it. A pattern, because React Native has no `Intl.Segmenter`.
+ */
+const EMOJI =
+  /(?:\p{Regional_Indicator}{1,2}|\p{Extended_Pictographic})(?:[\p{M}\p{Emoji_Modifier}\u200c\u{e0020}-\u{e007f}]|\u200d\p{Extended_Pictographic}?)*/gu;
 
 /** X counts most Latin text as 1 per character, and everything else as 2. */
 const xWeight = (character: string): number => {
@@ -51,13 +55,12 @@ export function countCharacters(platform: RepurposeTarget, text: string): number
   const links = platform === 'x' ? (normalized.match(LINK)?.length ?? 0) : 0;
   const rest = platform === 'x' ? normalized.replace(LINK, '') : normalized;
   let length = links * X_LINK_LENGTH;
-  for (const { segment } of segmenter.segment(rest)) {
-    if (EMOJI.test(segment)) {
-      // Threads counts the bytes of an emoji, X counts any emoji as 2.
-      length += platform === 'x' ? 2 : new TextEncoder().encode(segment).length;
-    } else {
-      for (const character of segment) length += platform === 'x' ? xWeight(character) : 1;
-    }
+  // Threads counts the bytes of an emoji, X counts any emoji as 2.
+  for (const [emoji] of rest.matchAll(EMOJI)) {
+    length += platform === 'x' ? 2 : new TextEncoder().encode(emoji).length;
+  }
+  for (const character of rest.replace(EMOJI, '')) {
+    length += platform === 'x' ? xWeight(character) : 1;
   }
   return length;
 }

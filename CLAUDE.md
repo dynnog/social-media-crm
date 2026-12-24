@@ -26,10 +26,11 @@ their social accounts, with AI briefings and a read-only MCP server. Personal us
 | `apps/api` | Business logic in `src/services`; `src/runtime.ts` builds the services from the config; Fastify server in `src/server.ts`; local entry point `src/dev.ts`, which also starts `src/scheduler.ts` | `core` (`db` only in `dev.ts` and tests) |
 | `apps/mcp` | Read-only MCP server for agents, over stdio (`src/stdio.ts`) and HTTP (`src/http.ts`) | `core`, `api` (`db` only in `startup.ts` and tests) |
 | `apps/web` | Next.js app: feed (`/`) with comments, accounts and sync, contacts (`/contacts`) as a list or a pipeline board, and AI briefings and drafts (`/briefings`). Talks to `apps/api` over HTTP. | `core` |
+| `apps/mobile` | Expo app for iOS and Android: feed with replies, contacts, briefings, settings. Talks to `apps/api` over HTTP. | `core/client` |
 | `apps/desktop` | Tauri v2 window around `apps/web`, with notifications and a companion browser window. Rust only, in `src-tauri`. | nothing |
 
-Planned, not started: `apps/mobile` (Expo). Clients use the HTTP API or
-call `createServices()` or `createRuntime()` from `apps/api`; none reimplement its logic.
+Clients use the HTTP API or call `createServices()` or `createRuntime()` from `apps/api`; none
+reimplement its logic.
 
 **Route handlers hold no logic.** They turn a request into service input, call one service method
 and return the result. Rules, pagination and ownership checks belong in `src/services`, so MCP
@@ -37,8 +38,9 @@ gets them too. `src/index.ts` and `src/runtime.ts` must not import Fastify.
 
 ## Commands
 
-Needs Node >= 22.12 and pnpm. `apps/desktop` also needs Rust and, on Windows, the MSVC build tools
-and WebView2. Without Rust, add `--filter=!@social-crm/desktop` to typecheck, test and build.
+Needs Node >= 22.12 and pnpm. `apps/mobile` needs Node 22.13, or 24.3 and later. `apps/desktop` also
+needs Rust and, on Windows, the MSVC build tools and WebView2. Without Rust, add
+`--filter=!@social-crm/desktop` to typecheck, test and build.
 
 ```sh
 pnpm install
@@ -48,6 +50,7 @@ pnpm test           # needs neither Docker nor a build
 pnpm build
 pnpm mcp:http       # MCP on http://127.0.0.1:4100/mcp, needs MCP_AUTH_TOKEN
 pnpm desktop:dev    # desktop app, while `pnpm dev` runs in another terminal
+pnpm mobile:dev     # Expo, while `pnpm dev` runs in another terminal
 pnpm desktop:build  # its program and installers, in apps/desktop/src-tauri/target/release
 
 pnpm db:generate --name=<change>   # after editing packages/db/src/schema.ts
@@ -66,7 +69,8 @@ Stop `pnpm dev` before starting the MCP server, and the other way round, or use 
 To use Postgres instead, copy `.env.example` to `.env`, uncomment `DATABASE_URL`, then run
 `pnpm db:up`, `pnpm db:migrate` and `pnpm db:seed`. The API does not migrate or seed Postgres.
 
-The web app uses the built output of `packages/core`, so restart `pnpm dev` after editing it.
+The web and mobile apps use the built output of `packages/core`, so restart `pnpm dev` or
+`pnpm mobile:dev` after editing it.
 
 Run one package's tests with `pnpm --filter @social-crm/db test`.
 
@@ -161,14 +165,55 @@ app is ever bundled, add `http://tauri.localhost` (Windows) or `tauri://localhos
   `core:` permission without the owner's approval. Tests in `lib.rs` send real calls to check it.
 - **Never** inject scripts into the companion, read its pages, cookies or requests, or click in it.
 - **Links:** `validate_social_url()` decides what the companion may open. `SOCIAL_HOSTS` in
-  `desktop-bridge.ts` only chooses the button, and a test keeps both lists equal. Inside, any https
-  page is allowed, because logins need it. Links from `main` to a new tab open the user's browser.
+  `packages/core/src/social-url.ts` only chooses the button, and a test keeps both lists equal. Inside,
+  any https page is allowed, because logins need it. Links from `main` to a new tab open the user's
+  browser.
 - **`apps/web` must work without it.** Only `src/lib/desktop-bridge.ts` talks to Tauri, and it falls
   back to a new tab, or does nothing, in a browser.
 - **`DesktopNotifier`** asks the API every two minutes, and at once after a sync. It never asks a
   platform. It announces more posts that need a reply, new due follow-ups and a new briefing. What
   was there when the window opened, or while notifications were off, is not news.
 - **Turbo:** `build` is only `cargo check`. There is no `dev` script, so `pnpm dev` does not open it.
+
+## Mobile app
+
+Expo SDK 58 with Expo Router. Screens are in `app/(tabs)`, everything else in `src`.
+
+- **Thin client.** All data comes from the HTTP API. No rules, platform SDKs or database here.
+- **Import only `@social-crm/core/client`**, never `@social-crm/core`. Phones have no
+  `crypto.subtle`, `AbortSignal.timeout()`, `Intl.Segmenter` or `Intl.RelativeTimeFormat`, and the
+  app would crash as it starts. A test in `core` checks what that entry point reaches.
+- **React version:** Expo decides it, so `react` is pinned here and may differ from `apps/web`. Take
+  the versions of Expo's packages from `expo install --check`. It also wants an older TypeScript,
+  which can be ignored: the whole repository uses one version.
+- **Token:** `MOBILE_API_TOKEN` is kept only in `expo-secure-store`, through `src/lib/storage.ts`. If
+  that fails, it is kept in memory. Never use `AsyncStorage`, and never log it or put it in a URL.
+- **Links** are opened only by `openSocialDeepLink()`, which accepts https pages of `SOCIAL_HOSTS`.
+  `visitSocial()` also asks "Mark as interacted?" when the user comes back, once.
+- **Replies in doubt:** if nobody knows whether a reply was posted, the draft is locked until the
+  user decides (`Draft.doubt`). Editing it would give it a new key and could post it twice. Never
+  send again without a tap.
+- **Pulling the feed down** only reloads what is stored. "Sync now" in Settings asks the platforms,
+  which costs money on X.
+- **Notifications** are local and only work while the app is open. They follow the same rules as
+  `DesktopNotifier`. The app asks for permission only when the user turns them on. Expo Go for
+  Android cannot make notification channels, so a failure there must not stop anything.
+- **Sheets** (`sheet.tsx`) open from inside the one below, because iOS only opens the topmost. On
+  Android they cover the whole screen, and Android itself makes them smaller for the keyboard.
+- **`build`** bundles for iOS, Android and the browser with `expo export`, which also compiles for the
+  phones' JavaScript engine. It makes no installable app and needs neither Xcode nor Android Studio.
+- **Tests** use Jest, because React Native needs Expo's preset. `renderRouter()` replaces the timers,
+  so wait with `jest.advanceTimersByTimeAsync()`.
+
+| Runs on | Address in Settings | The API needs |
+| --- | --- | --- |
+| iOS simulator | `http://localhost:4000` | nothing |
+| Android emulator | `http://10.0.2.2:4000` | `ALLOW_ANDROID_EMULATOR_HOST=true`, or the token |
+| A phone, in the same Wi-Fi | `http://<this computer>:4000` | `API_HOST=0.0.0.0` and `MOBILE_API_TOKEN` |
+| Browser (`w` in Expo), as a preview | `http://localhost:4000` | `http://localhost:8081` in `WEB_ORIGINS` |
+
+Android 17 keeps apps from the local network until the user allows it. If Expo Go only says
+"Something went wrong", allow "Nearby devices" for it in Android's settings.
 
 ## MCP server
 
@@ -268,6 +313,10 @@ header cannot connect.
 - **No login yet:** the API acts as the seeded user, so both servers listen on localhost only.
   Do not expose them before authentication exists. The API also refuses other `Host` names, except
   for login callbacks, and anything but reads from other origins.
+- **Other devices** need `MOBILE_API_TOKEN`, as `Authorization: Bearer <token>`. Without one, the API
+  does not start with an `API_HOST` that they can reach. It goes by the address of the connection,
+  because any program can claim `Host: localhost`. The token never helps a request with an `Origin`:
+  those come from websites. `access-token.ts` checks tokens, also for the MCP server.
 - **Services** take plain JSON, validate it with a Zod schema from `core`, and return plain JSON.
 - **User isolation:** every repository lookup takes `userId`. Another user's record is reported as
   not found.

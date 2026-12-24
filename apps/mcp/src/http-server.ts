@@ -1,7 +1,7 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { createBearerCheck } from '@social-crm/api/access-token';
 
 const MAX_BODY_BYTES = 64 * 1024;
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
@@ -22,8 +22,6 @@ export function hostnameOf(host: string): string | null {
   if (/[\s/\\@?#]/.test(host)) return null;
   return URL.canParse(`http://${host}`) ? new URL(`http://${host}`).hostname : null;
 }
-
-const digest = (text: string): Buffer => createHash('sha256').update(text).digest();
 
 function send(
   response: ServerResponse,
@@ -56,7 +54,7 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
     ...LOCAL_HOSTS,
     ...(options.allowedHosts ?? []).map((host) => host.toLowerCase()),
   ]);
-  const expected = digest(options.authToken);
+  const isAuthorized = createBearerCheck(options.authToken);
 
   const isAllowedHost = (host: string | undefined): boolean => {
     const name = host === undefined ? null : hostnameOf(host);
@@ -69,11 +67,6 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
     const url = new URL(origin);
     const isWebsite = url.protocol === 'http:' || url.protocol === 'https:';
     return isWebsite && url.origin === origin && allowedHosts.has(url.hostname);
-  };
-  // Digests have the same length, so the time taken says nothing about the token.
-  const isAuthorized = (authorization: string | undefined): boolean => {
-    const token = /^Bearer (\S+)$/i.exec(authorization ?? '')?.[1];
-    return token !== undefined && timingSafeEqual(digest(token), expected);
   };
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {

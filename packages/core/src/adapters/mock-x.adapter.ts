@@ -24,7 +24,10 @@ export class MockXAdapter extends MockAdapter {
     if (granted === null) return { accounts: [], budgetLimited: true };
     const accounts = FOLLOWING.slice(0, granted);
     await query.budget?.release(granted - accounts.length);
-    return { accounts, budgetLimited: granted < query.limit };
+    return {
+      accounts,
+      budgetLimited: granted < query.limit && accounts.length === granted,
+    };
   }
 
   protected postUrl(_platform: Platform, authorHandle: string, postId: string): string {

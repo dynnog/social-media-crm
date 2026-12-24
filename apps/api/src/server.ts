@@ -18,6 +18,7 @@ import {
 } from '@social-crm/core';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { createBearerCheck } from './access-token.js';
 import { toHttpFailure } from './http-errors.js';
 import type { Services } from './index.js';
 import { createLoggerOptions, type LogDestination } from './logger.js';
@@ -25,7 +26,7 @@ import { parseInput } from './services/parse-input.js';
 
 export interface ServerOptions {
   services: Services;
-  /** Every request acts as this user. There is no login yet, so only listen on localhost. */
+  /** Every request acts as this user. There is no login yet. */
   userId: string;
   /** Browser origins allowed to call the API. The first is where logins return to. */
   allowedOrigins: string[];
@@ -34,11 +35,21 @@ export interface ServerOptions {
    * callback routes and nothing else.
    */
   callbackHosts?: string[];
+  /**
+   * What the mobile app sends as `Authorization: Bearer <token>`. With it, a request may
+   * come from another device. Without one, only this computer is answered.
+   */
+  mobileToken?: string | undefined;
+  /** Also answers to the name that the Android emulator has for this computer. */
+  allowAndroidEmulator?: boolean;
   /** Where to write warnings and errors. Silent if left out. */
   log?: LogDestination;
 }
 
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]', '::1'];
+const ANDROID_EMULATOR_HOST = '10.0.2.2';
+/** Where connections from this computer come from. */
+const LOOPBACK_ADDRESS = /^(?:::1|(?:::ffff:)?127\.\d+\.\d+\.\d+)$/;
 /** Every other method can change the user's data, so other sites may not send it. */
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const CALLBACK_PATH = /^\/api\/oauth\/\w+\/callback$/;
@@ -100,23 +111,40 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   const { services, userId } = options;
   const app = Fastify({ logger: options.log ? createLoggerOptions(options.log) : false });
   const callbackHosts = new Set(options.callbackHosts);
+  const localHosts = new Set(LOCAL_HOSTS);
+  if (options.allowAndroidEmulator) localHosts.add(ANDROID_EMULATOR_HOST);
+  const hasMobileToken = options.mobileToken ? createBearerCheck(options.mobileToken) : null;
 
   app.addHook('onRequest', async (request, reply) => {
-    const refuse = (code: string, message: string) => {
+    const refuse = (status: 401 | 403, code: string, message: string) => {
       const body: ApiErrorBody = { error: { code, message } };
-      return reply.status(403).send(body);
+      if (status === 401) reply.header('www-authenticate', 'Bearer');
+      return reply.status(status).send(body);
     };
+    const { origin, authorization } = request.headers;
+    // CORS hides responses from other sites but still lets simple POSTs through.
+    if (!SAFE_METHODS.has(request.method) && origin && !options.allowedOrigins.includes(origin)) {
+      return refuse(403, 'ORIGIN_NOT_ALLOWED', 'This site may not use the API.');
+    }
+
+    // Only browsers send an origin, and the token is not for them.
+    if (hasMobileToken && !origin) {
+      if (hasMobileToken(authorization)) return undefined;
+      if (authorization !== undefined) {
+        return refuse(401, 'INVALID_TOKEN', 'The token is not the MOBILE_API_TOKEN of this API.');
+      }
+    }
+    // Any program can claim to have asked for localhost, but not that it is on this computer.
+    const isFromHere = LOOPBACK_ADDRESS.test(request.ip);
+    if (!isFromHere && !origin) {
+      return refuse(401, 'TOKEN_REQUIRED', 'Other devices need the MOBILE_API_TOKEN of this API.');
+    }
     // A malicious page can point its own domain at this machine to read the API as if
     // it were local. Its requests still carry that domain as the host.
-    const path = pathOf(request.url);
-    const isCallback = CALLBACK_PATH.test(path) && callbackHosts.has(request.hostname);
-    if (!LOCAL_HOSTS.has(request.hostname) && !isCallback) {
-      return refuse('HOST_NOT_ALLOWED', 'This API only answers on localhost.');
-    }
-    // CORS hides responses from other sites but still lets simple POSTs through.
-    const { origin } = request.headers;
-    if (!SAFE_METHODS.has(request.method) && origin && !options.allowedOrigins.includes(origin)) {
-      return refuse('ORIGIN_NOT_ALLOWED', 'This site may not use the API.');
+    const isCallback =
+      CALLBACK_PATH.test(pathOf(request.url)) && callbackHosts.has(request.hostname);
+    if (!isFromHere || (!localHosts.has(request.hostname) && !isCallback)) {
+      return refuse(403, 'HOST_NOT_ALLOWED', 'This API only answers on localhost.');
     }
     return undefined;
   });

@@ -16,7 +16,10 @@ export interface LinkedInConnection {
 }
 
 export interface LinkedInConnections {
+  /** Each profile once, as in the first row that has it. */
   connections: LinkedInConnection[];
+  /** Later rows with a profile that an earlier row already had. */
+  duplicates: number;
   /** Rows without a usable link to a LinkedIn profile. */
   invalid: number;
   totalRows: number;
@@ -118,7 +121,8 @@ export function parseLinkedInConnections(csv: string): LinkedInConnections {
     );
   }
 
-  const result: LinkedInConnections = { connections: [], invalid: 0, totalRows: 0 };
+  const result: LinkedInConnections = { connections: [], duplicates: 0, invalid: 0, totalRows: 0 };
+  const seen = new Set<string>();
   for (const record of readRecords(text.slice(start))) {
     // An empty line.
     if (record.length === 1 && record[0]?.trim() === '') continue;
@@ -135,6 +139,11 @@ export function parseLinkedInConnections(csv: string): LinkedInConnections {
       result.invalid += 1;
       continue;
     }
+    if (seen.has(handle)) {
+      result.duplicates += 1;
+      continue;
+    }
+    seen.add(handle);
     const name = `${field('firstName', MAX_NAME_LENGTH)} ${field('lastName', MAX_NAME_LENGTH)}`;
     const jobParts = [field('position', MAX_HEADLINE_LENGTH), field('company', MAX_HEADLINE_LENGTH)];
     result.connections.push({

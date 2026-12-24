@@ -14,5 +14,7 @@ catalog:
 
 # Dependency install scripts are denied unless listed as true. esbuild works
 # without its script, which only speeds up the command-line launcher.
+# So does @parcel/watcher, which jest only uses in watch mode and has a fallback for.
 allowBuilds:
+  "@parcel/watcher": false
   esbuild: false

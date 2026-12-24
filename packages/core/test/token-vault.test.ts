@@ -70,6 +70,7 @@ describe('redactSecrets', () => {
     'AUTHORIZATION: BASIC SECRET123SECRET123',
     'TOKEN_ENCRYPTION_KEY=SECRET123',
     '{"TOKEN_ENCRYPTION_KEY": "SECRET123"}',
+    'MOBILE_API_TOKEN=SECRET123',
     '/api/oauth/x/callback?state=SECRET123&code=SECRET123',
   ])('cleans %s', (text) => {
     expect(redactSecrets(text)).not.toContain('SECRET123');

@@ -227,7 +227,7 @@ export interface XFollowingImportResult {
   imported: number;
   /** Already a contact. */
   skipped: number;
-  /** True if the read limit left room for fewer accounts than asked for. */
+  /** True if the read limit may have left some out. */
   budgetLimited: boolean;
 }
 

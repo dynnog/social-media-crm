@@ -805,13 +805,26 @@ export function createRepositories(db: CrmDatabase): Repositories {
             handles: handles.map((handle) => ({ ...handle, userId: contact.userId })),
           }));
           const wanted = rows.flatMap((row) => row.handles);
+          // Someone else's contacts, and namesakes on other platforms, do not matter.
+          const isWanted = [...new Set(wanted.map((item) => item.userId))].flatMap((userId) =>
+            [...new Set(wanted.map((item) => item.platform))].map((platform) => {
+              const handles = wanted.filter(
+                (item) => item.userId === userId && item.platform === platform,
+              );
+              return and(
+                eq(crmContactHandles.userId, userId),
+                eq(crmContactHandles.platform, platform),
+                inArray(crmContactHandles.handle, handles.map((item) => item.handle)),
+              );
+            }),
+          );
           const stored =
-            wanted.length === 0
+            isWanted.length === 0
               ? []
               : await tx
                   .select()
                   .from(crmContactHandles)
-                  .where(inArray(crmContactHandles.handle, [...new Set(wanted.map((h) => h.handle))]));
+                  .where(or(...isWanted));
           const taken = new Set(stored.map(keyOf));
           const missing = rows.filter((row) => !row.handles.some((item) => taken.has(keyOf(item))));
           if (missing.length === 0) return 0;

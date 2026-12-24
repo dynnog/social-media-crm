@@ -289,6 +289,23 @@ describe('LiveXAdapter following', () => {
     await expect(adapter.fetchFollowing(account, { limit: 1 })).rejects.toThrow('read budget');
   });
 
+  it('does not blame the budget when it left room for everyone', async () => {
+    const limited = async (count: number, meta: object = {}) => {
+      const data = Array.from({ length: count }, (_, index) => ({
+        id: String(index),
+        username: `p${index}`,
+        name: 'P',
+      }));
+      const { adapter } = setUp(() => ({ body: { data, meta } }));
+      const { budget } = makeBudget(20);
+      return (await adapter.fetchFollowing(account, { limit: 50, budget })).budgetLimited;
+    };
+    expect(await limited(8)).toBe(false);
+    expect(await limited(20)).toBe(true);
+    // X leaves suspended accounts out of a page, so it can be short and still not the last.
+    expect(await limited(18, { next_token: 'more' })).toBe(true);
+  });
+
   it('accepts following nobody, and gives back what a refusal did not cost', async () => {
     const empty = setUp(() => ({ body: { meta: { result_count: 0 } } }));
     const { budget, used } = makeBudget();

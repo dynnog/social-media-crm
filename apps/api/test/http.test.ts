@@ -319,6 +319,133 @@ it('only lets the configured web origin read responses', async () => {
   expect(other.headers['access-control-allow-origin']).toBeUndefined();
 });
 
+describe('requests from a phone', () => {
+  const TOKEN = 'test-phone-0123456789-abcdefghijklm';
+  const LAN = '192.168.1.20:4000';
+  const PHONE = '192.168.1.77';
+  const bearer = `Bearer ${TOKEN}`;
+  const log = { write: vi.fn() };
+  let open: FastifyInstance;
+
+  beforeAll(async () => {
+    const services = createServices({
+      repositories: createRepositories(connection.db),
+      adapters: createAdapterRegistry([new MockMetaAdapter(), x]),
+    });
+    const options = { services, userId: SEED_USER_ID, allowedOrigins: [ORIGIN], log };
+    open = await buildServer({
+      ...options,
+      mobileToken: TOKEN,
+      callbackHosts: ['tunnel.example'],
+    });
+  });
+  afterAll(() => open.close());
+
+  const ask = (
+    headers: Record<string, string>,
+    options: { method?: 'GET' | 'POST'; from?: string; url?: string; to?: FastifyInstance } = {},
+  ) =>
+    (options.to ?? open).inject({
+      method: options.method ?? 'GET',
+      url: options.url ?? '/api/accounts',
+      remoteAddress: options.from ?? PHONE,
+      headers,
+    });
+
+  it('are answered with the token, by whatever name the phone knows this computer', async () => {
+    for (const host of [LAN, 'my-computer.local:4000', '10.0.2.2:4000', 'localhost:4000']) {
+      expect((await ask({ host, authorization: bearer })).statusCode).toBe(200);
+    }
+    const sync = await ask({ host: LAN, authorization: bearer }, { method: 'POST', url: '/api/sync' });
+    expect(sync.statusCode).toBe(200);
+  });
+
+  it.each([
+    ['another token', `Bearer ${TOKEN.replace('p', 'q')}`],
+    ['the start of it', `Bearer ${TOKEN.slice(0, -1)}`],
+    ['a longer one', `Bearer ${TOKEN}x`],
+    ['another scheme', `Basic ${TOKEN}`],
+    ['nothing', ''],
+  ])('are refused with %s, wherever they come from', async (_name, authorization) => {
+    for (const from of [PHONE, '127.0.0.1']) {
+      const response = await ask({ host: LAN, authorization }, { from });
+      expect(expectError(response, 401).code).toBe('INVALID_TOKEN');
+      expect(response.headers['www-authenticate']).toBe('Bearer');
+      expect(response.body).not.toContain(TOKEN.slice(0, 10));
+    }
+  });
+
+  it('are refused without the token, even if they claim to be local', async () => {
+    for (const host of [LAN, 'localhost:4000', '127.0.0.1:4000', 'tunnel.example']) {
+      for (const url of ['/api/accounts', '/health', '/api/oauth/x/callback?code=a&state=b']) {
+        expect(expectError(await ask({ host }, { url }), 401).code).toBe('TOKEN_REQUIRED');
+      }
+    }
+    // An API without a token never answers other devices, whatever they send.
+    const closed = await ask({ host: 'localhost', authorization: bearer }, { to: app });
+    expect(expectError(closed, 401).code).toBe('TOKEN_REQUIRED');
+  });
+
+  it('do not open the API to websites, not even with the token', async () => {
+    const origin = 'https://evil.example';
+    for (const from of [PHONE, '127.0.0.1']) {
+      const attempts: Record<string, string>[] = [
+        {},
+        { authorization: bearer },
+        { authorization: 'Bearer wrong' },
+      ];
+      for (const headers of attempts) {
+        for (const host of [LAN, 'localhost:4000', 'evil.example']) {
+          const response = await ask({ host, origin, ...headers }, { method: 'POST', url: '/api/sync', from });
+          expect(expectError(response, 403).code).toBe('ORIGIN_NOT_ALLOWED');
+        }
+        const read = await ask({ host: 'evil.example', origin, ...headers }, { from });
+        expect(expectError(read, 403).code).toBe('HOST_NOT_ALLOWED');
+        expect(read.headers['access-control-allow-origin']).toBeUndefined();
+      }
+    }
+    // The web app belongs on this computer.
+    expectError(await ask({ host: LAN, origin: ORIGIN, authorization: bearer }), 403);
+  });
+
+  it('change nothing for programs on this computer', async () => {
+    for (const from of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) {
+      expect((await ask({ host: 'localhost:4000' }, { from })).statusCode).toBe(200);
+      const web = await ask({ host: 'localhost:4000', origin: ORIGIN }, { from, method: 'POST', url: '/api/sync' });
+      expect(web.statusCode).toBe(200);
+      const rebound = await ask({ host: 'evil.example' }, { from });
+      expect(expectError(rebound, 403).code).toBe('HOST_NOT_ALLOWED');
+      // A login coming back through a tunnel. Mock mode has none, so it gets that far and no further.
+      const callback = await ask({ host: 'tunnel.example' }, { from, url: '/api/oauth/x/callback' });
+      expect(expectError(callback, 409).code).not.toBe('HOST_NOT_ALLOWED');
+    }
+  });
+
+  it('may come from the Android emulator without a token, if that is turned on', async () => {
+    const host = '10.0.2.2:4000';
+    const from = '127.0.0.1';
+    expect(expectError(await ask({ host }, { from }), 403).code).toBe('HOST_NOT_ALLOWED');
+    const emulator = await buildServer({
+      services: createServices({
+        repositories: createRepositories(connection.db),
+        adapters: createAdapterRegistry([new MockMetaAdapter(), x]),
+      }),
+      userId: SEED_USER_ID,
+      allowedOrigins: [ORIGIN],
+      allowAndroidEmulator: true,
+    });
+    expect((await ask({ host }, { from, to: emulator })).statusCode).toBe(200);
+    expectError(await ask({ host }, { to: emulator }), 401);
+    const evil = { host, origin: 'https://evil.example' };
+    expectError(await ask(evil, { from, to: emulator, method: 'POST', url: '/api/sync' }), 403);
+    await emulator.close();
+  });
+
+  it('never put the token in the log', () => {
+    expect(JSON.stringify(log.write.mock.calls)).not.toContain(TOKEN);
+  });
+});
+
 it('answers unknown routes with a structured 404', async () => {
   expect(expectError(await app.inject('/nope?code=secret'), 404)).toEqual({
     code: 'ROUTE_NOT_FOUND',

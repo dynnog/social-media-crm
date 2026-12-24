@@ -354,7 +354,7 @@ export function installFakeApi(data: {
     }
     if (url.pathname === '/api/contacts/import/linkedin-csv') {
       try {
-        const { connections, ...counts } = parseLinkedInConnections((body as { csv: string }).csv);
+        const { connections, duplicates, ...counts } = parseLinkedInConnections((body as { csv: string }).csv);
         const known = new Set(contacts.flatMap((contact) => contact.handles.map((h) => h.handle)));
         const added = connections.filter(({ handle }) => !known.has(handle));
         contacts = [
@@ -363,7 +363,7 @@ export function installFakeApi(data: {
           ),
           ...contacts,
         ];
-        const skipped = connections.length - added.length;
+        const skipped = connections.length - added.length + duplicates;
         return Response.json({ imported: added.length, skipped, ...counts });
       } catch (error) {
         if (error instanceof ValidationError) return apiError(400, error.code, error.message);

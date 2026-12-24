@@ -1,3 +1,4 @@
+import { CREATE_TOKEN, strongTokenSchema } from '@social-crm/api/access-token';
 import {
   ConfigError,
   optional,
@@ -12,13 +13,6 @@ import { hostnameOf } from './http-server.js';
 
 export { ConfigError };
 
-const MIN_TOKEN_LENGTH = 32;
-/** Far below any random token of that length, but catches `xxxx…` and the like. */
-const MIN_DISTINCT_CHARACTERS = 8;
-
-const CREATE_TOKEN =
-  'Create one with: node -p "require(\'crypto\').randomBytes(32).toString(\'hex\')"';
-
 const envSchema = z.object({
   MCP_ALLOW_PRIVATE_NOTES: optional
     .pipe(z.enum(['true', 'false']).default('false'))
@@ -27,14 +21,7 @@ const envSchema = z.object({
 
 const httpEnvSchema = envSchema.extend({
   MCP_AUTH_TOKEN: optional.pipe(
-    z
-      .string({ error: `is required for the HTTP server. ${CREATE_TOKEN}` })
-      .regex(/^[\w.~+/=-]*$/, 'must only have letters, digits and . _ ~ + / = -')
-      .refine(
-        (token) =>
-          token.length >= MIN_TOKEN_LENGTH && new Set(token).size >= MIN_DISTINCT_CHARACTERS,
-        `must be random and have at least ${MIN_TOKEN_LENGTH} characters. ${CREATE_TOKEN}`,
-      ),
+    strongTokenSchema(`is required for the HTTP server. ${CREATE_TOKEN}`),
   ),
   MCP_HOST: optional.pipe(z.string().default('127.0.0.1')),
   MCP_PORT: optional.transform((port) => port ?? '4100').pipe(portSchema),

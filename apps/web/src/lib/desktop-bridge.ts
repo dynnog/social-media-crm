@@ -1,39 +1,12 @@
+import { isSocialUrl } from '@social-crm/core';
 import { useSyncExternalStore } from 'react';
 
-/** The same list as in `apps/desktop/src-tauri/src/social_webview.rs`, which decides. */
-export const SOCIAL_HOSTS: ReadonlySet<string> = new Set([
-  'instagram.com',
-  'www.instagram.com',
-  'm.instagram.com',
-  'x.com',
-  'www.x.com',
-  'mobile.x.com',
-  'twitter.com',
-  'www.twitter.com',
-  'threads.net',
-  'www.threads.net',
-  'threads.com',
-  'www.threads.com',
-  'facebook.com',
-  'www.facebook.com',
-  'm.facebook.com',
-  'linkedin.com',
-  'www.linkedin.com',
-  'm.linkedin.com',
-]);
+/** What the companion window may show. The desktop app decides, with the same list. */
+export { isSocialUrl, SOCIAL_HOSTS } from '@social-crm/core';
 
 /** Whether this page runs in the desktop app (`apps/desktop`) and not in a browser. */
 export const isTauriDesktop = (): boolean =>
   typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-
-/** Whether the desktop app can show it in its companion window. */
-export function isSocialUrl(url: string): boolean {
-  if (!URL.canParse(url)) return false;
-  const { protocol, username, password, port, hostname } = new URL(url);
-  return (
-    protocol === 'https:' && !username && !password && !port && SOCIAL_HOSTS.has(hostname)
-  );
-}
 
 /**
  * Opens a social network in the desktop app's companion window. Everything else, and

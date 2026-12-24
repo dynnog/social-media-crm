@@ -18,15 +18,13 @@ import { buildServer } from './server.js';
 
 /** Long answers take a while to write. */
 const AI_TIMEOUT_MS = 120_000;
-// There is no login yet, so never listen on a network interface.
-const HOST = 'localhost';
 
 /** Fails if the port is taken, before a second copy can open the same PGlite directory. */
-function assertPortFree(port: number): Promise<void> {
+function assertPortFree(port: number, host: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const probe = createServer()
       .once('error', reject)
-      .listen(port, HOST, () => probe.close(() => resolve()));
+      .listen(port, host, () => probe.close(() => resolve()));
   });
 }
 
@@ -67,7 +65,8 @@ const callbackHostsOf = ({ platforms }: Config): string[] =>
     : [];
 
 const config = loadConfig();
-await assertPortFree(config.port);
+// Listening everywhere can work even while another program has the port on localhost.
+for (const host of new Set(['localhost', config.host])) await assertPortFree(config.port, host);
 const { db, close } = await openDatabase(config).catch(explain);
 
 const reportError = (error: unknown) => app.log.error({ err: error }, 'Background work failed');
@@ -83,6 +82,8 @@ const app = await buildServer({
   userId: SEED_USER_ID,
   allowedOrigins: config.allowedOrigins,
   callbackHosts: callbackHostsOf(config),
+  mobileToken: config.mobileToken,
+  allowAndroidEmulator: config.allowAndroidEmulator,
   log: process.stdout,
 });
 app.addHook('onClose', close);
@@ -103,7 +104,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   });
 }
 
-await app.listen({ port: config.port, host: HOST });
+await app.listen({ port: config.port, host: config.host });
 if (config.briefingSchedule.enabled) {
   scheduler = startScheduler({
     run: () => services.briefings.generateScheduledBriefing({ userId: SEED_USER_ID }),
@@ -113,5 +114,5 @@ if (config.briefingSchedule.enabled) {
 const source =
   config.database.kind === 'pglite' ? `PGlite in ${config.database.dataDir}` : 'DATABASE_URL';
 console.log(
-  `API ready at http://${HOST}:${config.port} (${config.platforms.mode} mode, ${config.ai.provider} AI, database: ${source})`,
+  `API ready at http://${config.host}:${config.port} (${config.platforms.mode} mode, ${config.ai.provider} AI, database: ${source})`,
 );
