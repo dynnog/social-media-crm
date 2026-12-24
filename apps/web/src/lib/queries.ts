@@ -29,6 +29,7 @@ import {
   fetchContact,
   fetchContacts,
   fetchFeed,
+  fetchUsage,
   generateBriefing,
   importLinkedInCsv,
   importXFollowing,
@@ -74,6 +75,7 @@ const DUE_FOLLOW_UPS_TO_WATCH = 100;
 /** Enough to choose a recent post from. */
 const OWN_POSTS_TO_OFFER = 50;
 const BRIEFINGS_KEY = ['briefings'];
+const USAGE_KEY = ['usage'];
 /**
  * For what the desktop app notifies about. It reads only the CRM's own database. Slow,
  * because a sync reloads these at once: only what changes by itself has to wait.
@@ -93,6 +95,11 @@ export function useCapabilities() {
   });
 }
 
+/** How much of the limits is used up. Reload it after anything that counts towards one. */
+export function useUsage() {
+  return useQuery({ queryKey: USAGE_KEY, queryFn: ({ signal }) => fetchUsage(signal) });
+}
+
 export function useSync() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -100,7 +107,7 @@ export function useSync() {
     // Also after a failure: part of the work may have been saved.
     onSettled: () =>
       Promise.all(
-        [[FEED_KEY], [COMMENTS_KEY], ACCOUNTS_KEY, [CONTACTS_KEY]].map((queryKey) =>
+        [[FEED_KEY], [COMMENTS_KEY], ACCOUNTS_KEY, [CONTACTS_KEY], USAGE_KEY].map((queryKey) =>
           queryClient.invalidateQueries({ queryKey }),
         ),
       ),
@@ -152,6 +159,7 @@ export function useReply(post: FeedPost, onSent: () => void) {
         void queryClient.invalidateQueries({ queryKey: ACCOUNTS_KEY });
       }
     },
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: USAGE_KEY }),
     // Defined here rather than in mutate(), so it still runs if the drawer has been closed.
     onSuccess(reply) {
       queryClient.setQueryData<InfiniteData<CommentThread>>(commentsKey(post.id), (thread) =>
@@ -262,6 +270,7 @@ export function useFeedSelection(onSaved: () => void = () => {}) {
   return useMutation({
     mutationFn: (selection: FeedSelection) => setFeedSelection(selection),
     async onSuccess() {
+      void queryClient.invalidateQueries({ queryKey: USAGE_KEY });
       await reloadContacts(queryClient);
       onSaved();
     },
@@ -280,6 +289,7 @@ export function useImportXFollowing() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: importXFollowing,
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: USAGE_KEY }),
     onSuccess: () => reloadContacts(queryClient),
     onError(error) {
       // Shows the prompt to reconnect.
@@ -333,6 +343,8 @@ export function useGenerateBriefing(onGenerated: () => void) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: generateBriefing,
+    // Also after a refusal, which may be news to this page.
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: USAGE_KEY }),
     onSuccess(briefing) {
       queryClient.setQueryData<InfiniteData<Page<AiBriefing>>>(BRIEFINGS_KEY, (list) => {
         const [first, ...rest] = list?.pages ?? [];
@@ -389,5 +401,9 @@ export function useLatestBriefing() {
 }
 
 export function useRepurpose() {
-  return useMutation({ mutationFn: repurposeContent });
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: repurposeContent,
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: USAGE_KEY }),
+  });
 }

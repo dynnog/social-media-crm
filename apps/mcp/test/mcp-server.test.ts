@@ -12,8 +12,8 @@ import {
   type DatabaseConnection,
 } from '@social-crm/db';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMcpServer, type McpServerOptions } from '../src/index.js';
-import { createWatchedServices, NOW, USER } from './support.js';
+import { createCallLimiter, createMcpServer, type McpServerOptions } from '../src/index.js';
+import { createWatchedServices, manyCalls, NOW, USER } from './support.js';
 
 const TOOLS = [
   'get_ai_briefing',
@@ -44,7 +44,8 @@ async function connect(options: Partial<McpServerOptions> = {}): Promise<void> {
   await client?.close();
   client = new Client({ name: 'test', version: '1' });
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  await createMcpServer({ services, ...USER, reportError, ...options }).connect(serverSide);
+  const countCall = manyCalls();
+  await createMcpServer({ services, ...USER, countCall, reportError, ...options }).connect(serverSide);
   await client.connect(clientSide);
 }
 
@@ -466,6 +467,46 @@ describe('failures', () => {
 
   it('refuses a resource that does not exist', async () => {
     await expect(client.readResource({ uri: 'crm://contacts/all' })).rejects.toThrow(/not found/i);
+  });
+});
+
+describe('the limit of calls a day', () => {
+  let now: Date;
+  const at = (iso: string) => (now = new Date(iso));
+  const limitTo = (maxPerDay: number) => connect({ countCall: createCallLimiter({ maxPerDay, now: () => now }) });
+  const refused = async () => {
+    const result = await callRaw('get_connected_accounts');
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: 'QUOTA_EXCEEDED' } },
+    });
+    expect(JSON.stringify(result.content)).toMatch(/Rate limit: all \d+ calls/);
+  };
+  beforeEach(() => at('2026-02-20T12:00:00.000Z'));
+
+  it('counts tools and resources together, and starts over at midnight UTC', async () => {
+    await limitTo(3);
+    await call('get_connected_accounts');
+    await read('crm://briefing/latest');
+    // One that finds nothing has asked the database too.
+    expect((await callRaw('get_crm_contact', { contactId: stableId('contact', 'none') })).isError).toBe(true);
+    const list = vi.spyOn(services.accounts, 'listAccounts');
+    await refused();
+    await expect(client.readResource({ uri: 'crm://briefing/latest' })).rejects.toThrow(/Rate limit/);
+    expect(list).not.toHaveBeenCalled();
+    // An agent can still find out what there is, and nobody has to look into this.
+    expect((await client.listTools()).tools).toHaveLength(TOOLS.length);
+    expect(reportError).not.toHaveBeenCalled();
+
+    at('2026-02-20T23:59:59.999Z');
+    await refused();
+    at('2026-02-21T00:00:00.000Z');
+    await call('get_connected_accounts');
+  });
+
+  it('can be nothing at all', async () => {
+    await limitTo(0);
+    await refused();
   });
 });
 

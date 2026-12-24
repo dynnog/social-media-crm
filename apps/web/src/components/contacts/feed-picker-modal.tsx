@@ -1,6 +1,11 @@
-import { MAX_FEED_SELECTION, WATCHLIST_TAG, type CrmContact } from '@social-crm/core';
+import {
+  describeWatchlistLimit,
+  MAX_FEED_SELECTION,
+  WATCHLIST_TAG,
+  type CrmContact,
+} from '@social-crm/core';
 import { useState } from 'react';
-import { useContacts, useFeedSelection } from '../../lib/queries';
+import { useContacts, useFeedSelection, useUsage } from '../../lib/queries';
 import { useSettled } from '../../lib/use-settled';
 import { Button, Drawer, ErrorState, FIELD, Pill, Skeleton, TEXT_BUTTON } from '../ui';
 import { HandleBadge } from './badges';
@@ -24,6 +29,8 @@ function FeedPicker({ onDone }: { onDone: () => void }) {
     PAGE_SIZE,
   );
   const selection = useFeedSelection(onDone);
+  const usage = useUsage();
+  const limitNotice = usage.data ? describeWatchlistLimit(usage.data) : null;
   const items = (contacts.data?.pages ?? []).flatMap((page) => page.items);
 
   const choose = (chosen: readonly CrmContact[], isIncluded: boolean) => {
@@ -44,6 +51,11 @@ function FeedPicker({ onDone }: { onDone: () => void }) {
         <p className="text-sm text-muted">
           Each sync adds new posts by the people you choose. Reading posts from X costs money.
         </p>
+        {limitNotice && (
+          <p role="alert" className="text-sm text-danger">
+            {limitNotice}
+          </p>
+        )}
         <input
           type="search"
           aria-label="Search contacts to show"

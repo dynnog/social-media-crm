@@ -1,3 +1,4 @@
+import { describeBriefingsLeft } from '@social-crm/core/client';
 import { useRef, useState } from 'react';
 import {
   Pressable,
@@ -11,7 +12,7 @@ import { ContactSheet } from '../../src/components/contact-detail-modal';
 import { RepurposeModal } from '../../src/components/repurpose-modal';
 import { Button, EmptyState, ErrorState, Loading, Row, styles, Txt } from '../../src/components/ui';
 import { formatTime } from '../../src/lib/labels';
-import { useBriefings, useGenerateBriefing } from '../../src/lib/queries';
+import { useBriefings, useGenerateBriefing, useUsage } from '../../src/lib/queries';
 import { useColors } from '../../src/lib/theme';
 
 export default function BriefingsScreen() {
@@ -21,7 +22,9 @@ export default function BriefingsScreen() {
   const [contactId, setContactId] = useState<string | null>(null);
   const [isRepurposing, setIsRepurposing] = useState(false);
   const briefings = useBriefings();
+  const usage = useUsage();
   const generate = useGenerateBriefing(() => setSelectedId(null));
+  const limitNotice = usage.data ? describeBriefingsLeft(usage.data.manualBriefings) : null;
 
   const items = briefings.data?.pages.flatMap((page) => page.items) ?? [];
   const shown = items.find((briefing) => briefing.id === selectedId) ?? items[0];
@@ -34,7 +37,10 @@ export default function BriefingsScreen() {
         refreshControl={
           <RefreshControl
             refreshing={briefings.isRefetching}
-            onRefresh={() => void briefings.refetch()}
+            onRefresh={() => {
+              void briefings.refetch();
+              void usage.refetch();
+            }}
           />
         }
       >
@@ -45,11 +51,12 @@ export default function BriefingsScreen() {
           <Button
             label={generate.isPending ? 'Writing…' : 'Generate briefing now'}
             variant="primary"
-            disabled={generate.isPending}
+            disabled={generate.isPending || limitNotice !== null}
             onPress={() => generate.mutate()}
           />
           <Button label="Repurpose studio" onPress={() => setIsRepurposing(true)} />
         </Row>
+        {limitNotice && !generate.isPending && <Txt tone="muted">{limitNotice}</Txt>}
         {generate.isPending && (
           <Txt tone="muted">Writing your briefing. This can take a minute or two.</Txt>
         )}
@@ -57,7 +64,7 @@ export default function BriefingsScreen() {
           <ErrorState
             title="Couldn't write a new briefing"
             error={generate.error}
-            onRetry={() => generate.mutate()}
+            onRetry={limitNotice ? undefined : () => generate.mutate()}
           />
         )}
 

@@ -2,6 +2,7 @@ import { isAbsolute } from 'node:path';
 import { VaultError } from '@social-crm/core';
 import { describe, expect, it } from 'vitest';
 import { ConfigError, readConfig, readDatabaseConfig } from '../src/config.js';
+import { DEFAULT_QUOTAS } from '../src/index.js';
 
 const url = 'postgres://localhost/crm';
 const TOKEN_ENCRYPTION_KEY = 'ab'.repeat(32);
@@ -35,27 +36,73 @@ describe('readConfig', () => {
     expect(() => readConfig({ WATCHLIST_WINDOW_DAYS })).toThrow(/WATCHLIST_WINDOW_DAYS/);
   });
 
-  it('reads the port, origins and read limits, with defaults', () => {
-    expect(readConfig({ API_PORT: '' })).toMatchObject({
-      port: 4000,
-      xReadLimits: { perSync: 100, perDay: 200 },
-    });
-    expect(
-      readConfig({
-        API_PORT: '5000',
-        WEB_ORIGINS: 'http://a, http://b',
-        X_MAX_READS_PER_SYNC: '10',
-        X_MAX_READS_PER_DAY: '0',
-      }),
-    ).toMatchObject({
+  it('reads the port and origins, with defaults', () => {
+    expect(readConfig({ API_PORT: '' }).port).toBe(4000);
+    expect(readConfig({ API_PORT: '5000', WEB_ORIGINS: 'http://a, http://b' })).toMatchObject({
       port: 5000,
       allowedOrigins: ['http://a', 'http://b'],
-      xReadLimits: { perSync: 10, perDay: 0 },
     });
-    for (const env of [{ API_PORT: 'abc' }, { X_MAX_READS_PER_DAY: '-1' }, { X_MAX_READS_PER_SYNC: 'lots' }]) {
-      expect(() => readConfig(env)).toThrow(ConfigError);
-    }
+    expect(() => readConfig({ API_PORT: 'abc' })).toThrow(ConfigError);
   });
+});
+
+describe('limits', () => {
+  it('have defaults, with money in micro-USD', () => {
+    expect(readConfig({ X_MAX_MONTHLY_SPEND_CENTS: '' })).toMatchObject({
+      quotas: {
+        xSpend: { perMonth: 5_000_000, perSync: 1_000_000 },
+        xWatchlistAccounts: 25,
+        xReplyLinks: false,
+        manualBriefingsPerDay: 1,
+        aiDraftsPerMonth: 100,
+      },
+      xProfileCacheDays: 7,
+    });
+    expect(readConfig({}).quotas).toEqual(DEFAULT_QUOTAS);
+  });
+
+  it('can be changed', () => {
+    const config = readConfig({
+      X_MAX_MONTHLY_SPEND_CENTS: '1250',
+      X_MAX_SYNC_SPEND_CENTS: '0',
+      X_MAX_WATCHLIST_ACCOUNTS: '5',
+      X_ALLOW_REPLY_LINKS: 'true',
+      X_PROFILE_CACHE_DAYS: '30',
+      MAX_MANUAL_BRIEFINGS_PER_DAY: '3',
+      MAX_AI_DRAFTS_PER_MONTH: '200',
+    });
+    expect(config.quotas).toEqual({
+      xSpend: { perMonth: 12_500_000, perSync: 0 },
+      xWatchlistAccounts: 5,
+      xReplyLinks: true,
+      manualBriefingsPerDay: 3,
+      aiDraftsPerMonth: 200,
+    });
+    expect(config.xProfileCacheDays).toBe(30);
+  });
+
+  it.each([
+    ['X_MAX_MONTHLY_SPEND_CENTS', '4.99'],
+    ['X_MAX_MONTHLY_SPEND_CENTS', '-1'],
+    ['X_MAX_MONTHLY_SPEND_CENTS', '$5'],
+    ['X_MAX_SYNC_SPEND_CENTS', '1e99'],
+    ['X_MAX_WATCHLIST_ACCOUNTS', 'all'],
+    ['X_ALLOW_REPLY_LINKS', 'yes'],
+    ['MAX_MANUAL_BRIEFINGS_PER_DAY', '0.5'],
+    ['MAX_AI_DRAFTS_PER_MONTH', '-5'],
+  ])('refuse %s=%s', (name, value) => {
+    expect(() => readConfig({ [name]: value })).toThrow(ConfigError);
+    expect(() => readConfig({ [name]: value })).toThrow(name);
+  });
+
+  it.each(['X_MAX_READS_PER_SYNC', 'X_MAX_READS_PER_DAY'])(
+    'say what replaced %s instead of ignoring it',
+    (name) => {
+      expect(() => readConfig({ [name]: '200' })).toThrow(ConfigError);
+      expect(() => readConfig({ [name]: '200' })).toThrow(/X_MAX_MONTHLY_SPEND_CENTS/);
+      expect(readConfig({ [name]: '' }).quotas).toEqual(DEFAULT_QUOTAS);
+    },
+  );
 });
 
 describe('letting a phone in', () => {

@@ -5,6 +5,7 @@ import {
   ValidationError,
 } from './errors.js';
 import { manualReplyUrl, replyCapabilityFor } from './reply-policy.js';
+import type { SpendBudget } from './spending.js';
 import {
   PLATFORM_LABELS,
   type ConnectedAccount,
@@ -17,20 +18,12 @@ import {
   type UnifiedPost,
 } from './types.js';
 
-/** Limits how many billable items may be read from a platform. */
-export interface ReadBudget {
-  /** Reserves up to `wanted` reads, or `null` if fewer than `minimum` are left. */
-  reserve(wanted: number, minimum: number): Promise<number | null>;
-  /** Gives back reads that were reserved but not used. */
-  release(unused: number): Promise<void>;
-}
-
 export interface PageQuery {
   limit: number;
   /** Opaque: only the adapter that returned it can read it. */
   cursor?: string | null | undefined;
   /** Required by adapters whose platform bills for reads. */
-  budget?: ReadBudget | undefined;
+  budget?: SpendBudget | undefined;
 }
 
 export interface PostQuery extends PageQuery {
@@ -54,7 +47,7 @@ export interface FollowedAccount {
 export interface FollowingQuery {
   limit: number;
   /** Required by adapters whose platform bills for reads. */
-  budget?: ReadBudget | undefined;
+  budget?: SpendBudget | undefined;
 }
 
 export interface FollowingList {
@@ -73,6 +66,31 @@ export interface PostReplyRequest {
   /** Set to answer a specific comment instead of the post itself. */
   parentComment?: UnifiedComment | null;
   body: string;
+  /** Required by adapters whose platform bills for replies. */
+  budget?: SpendBudget | undefined;
+}
+
+/** What a platform says about one of its users. The same for everybody who asks. */
+export interface PlatformProfile {
+  platformUserId: string;
+  /** Lowercase, without a leading `@`. */
+  handle: string;
+  displayName: string;
+  avatarUrl: string | null;
+  fetchedAt: IsoTimestamp;
+}
+
+/** Remembers profiles, for adapters whose platform bills for each one. */
+export interface ProfileCache {
+  /** However old it is. */
+  findByHandle(platform: Platform, handle: string): Promise<PlatformProfile | null>;
+  /** However old they are. Leaves out those that are not known. */
+  findByIds(platform: Platform, platformUserIds: readonly string[]): Promise<PlatformProfile[]>;
+  /**
+   * Adds or replaces profiles. A handle belongs to whoever had it last, so whoever is known
+   * by it from before is forgotten.
+   */
+  save(platform: Platform, profiles: readonly PlatformProfile[]): Promise<void>;
 }
 
 /**
@@ -102,6 +120,17 @@ export interface PlatformAdapter {
    * published. Any other `DomainError` promises that it was not.
    */
   postReply(account: ConnectedAccount, request: PostReplyRequest): Promise<UnifiedComment>;
+
+  /**
+   * The current counts of these posts, on platforms that bill for every post they return. An
+   * adapter with this is asked for the user's own posts only once. Posts that are gone are
+   * left out, and if the budget does not reach for all of them, the last ones are too.
+   */
+  fetchMetrics?(
+    account: ConnectedAccount,
+    posts: readonly UnifiedPost[],
+    query: { budget?: SpendBudget | undefined },
+  ): Promise<MetricSnapshot[]>;
 
   /** Whom the account follows, on platforms that tell. In the order of the platform. */
   fetchFollowing?(account: ConnectedAccount, query: FollowingQuery): Promise<FollowingList>;
@@ -182,12 +211,15 @@ export class ReplyOutcomeUnknownError extends AdapterError {
   }
 }
 
-/** Our own cap on billable reads would be exceeded. Nothing was requested. */
-export class ReadBudgetExceededError extends AdapterError {
-  override readonly code = 'READ_BUDGET_EXCEEDED';
+/** Our own spending limit would be exceeded. The request was not sent. */
+export class SpendCapReachedError extends AdapterError {
+  override readonly code = 'SPEND_CAP_REACHED';
 
   constructor(platform: Platform) {
-    super(platform, `The read limit you set for ${PLATFORM_LABELS[platform]} was reached. What was read so far is saved.`);
+    super(
+      platform,
+      `The spending limit for ${PLATFORM_LABELS[platform]} was reached, so nothing more was read or sent. What was read before is saved.`,
+    );
   }
 }
 

@@ -1,10 +1,16 @@
 import {
   ApiError,
   checkConnection,
+  completeFollowUp,
+  fetchComments,
+  fetchContact,
   fetchContacts,
   fetchFeed,
+  recordInteraction,
   sendReply,
   syncNow,
+  triagePost,
+  updateContact,
 } from '../src/lib/api-client';
 import {
   DEFAULT_BASE_URL,
@@ -77,6 +83,22 @@ describe('requests', () => {
     expect(lastRequest().headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
     // It would end up in logs there.
     expect(lastRequest().url).not.toContain(TOKEN);
+  });
+
+  it.each([
+    ['posts', '/comments?limit=100', (id: string) => fetchComments(id, null)],
+    ['posts', '/triage', (id: string) => triagePost(id)],
+    ['posts', '/replies', (id: string) => sendReply(id, reply, 'key')],
+    ['contacts', '', (id: string) => fetchContact(id)],
+    ['contacts', '', (id: string) => updateContact(id, {})],
+    ['contacts', '/interactions', (id: string) => recordInteraction(id)],
+    ['contacts', '/follow-up/complete', (id: string) => completeFollowUp(id)],
+  ])('never let an id change the path: /api/%s/…%s', async (resource, action, send) => {
+    respondWith(() => apiError(404, 'NOT_FOUND', 'None'));
+    await failure(send('../a?b#c/é'));
+    expect(lastRequest().url).toBe(
+      `${DEFAULT_BASE_URL}/api/${resource}/..%2Fa%3Fb%23c%2F%C3%A9${action}`,
+    );
   });
 
   it('check the connection with the health route and the mode', async () => {

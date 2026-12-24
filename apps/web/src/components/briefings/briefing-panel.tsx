@@ -1,6 +1,12 @@
+import { describeBriefingsLeft } from '@social-crm/core';
 import { useState } from 'react';
 import { formatTime } from '../../lib/labels';
-import { useBriefings, useCapabilities, useGenerateBriefing } from '../../lib/queries';
+import {
+  useBriefings,
+  useCapabilities,
+  useGenerateBriefing,
+  useUsage,
+} from '../../lib/queries';
 import { Button, ErrorState, Skeleton } from '../ui';
 import { BriefingView } from './briefing-view';
 
@@ -9,7 +15,9 @@ export function BriefingPanel() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const briefings = useBriefings();
   const capabilities = useCapabilities();
+  const usage = useUsage();
   const generate = useGenerateBriefing(() => setSelectedId(null));
+  const limitNotice = usage.data ? describeBriefingsLeft(usage.data.manualBriefings) : null;
 
   const items = briefings.data?.pages.flatMap((page) => page.items) ?? [];
   const shown = items.find((briefing) => briefing.id === selectedId) ?? items[0];
@@ -21,10 +29,17 @@ export function BriefingPanel() {
           {capabilities.data?.aiProvider === 'mock' && 'Written by the free mock AI. '}
           {capabilities.data?.briefingScheduleEnabled && 'A new one is written every morning.'}
         </p>
-        <Button variant="primary" disabled={generate.isPending} onClick={() => generate.mutate()}>
+        <Button
+          variant="primary"
+          disabled={generate.isPending || limitNotice !== null}
+          onClick={() => generate.mutate()}
+        >
           {generate.isPending ? 'Writing…' : 'Generate new briefing'}
         </Button>
       </div>
+      {limitNotice && !generate.isPending && (
+        <p className="mt-3 text-sm text-muted">{limitNotice}</p>
+      )}
       {generate.isPending && (
         <p role="status" className="mt-3 text-sm text-muted">
           Writing your briefing. This can take a minute or two.
@@ -35,7 +50,7 @@ export function BriefingPanel() {
           <ErrorState
             title="Couldn't write a new briefing"
             error={generate.error}
-            onRetry={() => generate.mutate()}
+            onRetry={limitNotice ? undefined : () => generate.mutate()}
           />
         </div>
       )}

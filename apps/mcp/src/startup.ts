@@ -7,6 +7,7 @@ import {
   openReadOnlyDatabase,
   SEED_USER_ID,
 } from '@social-crm/db';
+import { createCallLimiter } from './call-limiter.js';
 import { ConfigError, type McpConfig } from './config.js';
 import { createMcpServer } from './index.js';
 
@@ -34,16 +35,18 @@ export function abort(error: unknown): never {
  * Opens the database without being able to change it. The services get no platforms and
  * only the mock AI, so there is nothing here that could publish or cost money.
  */
-export async function openCrm({ database, allowPrivateNotes }: McpConfig) {
+export async function openCrm({ database, allowPrivateNotes, maxCallsPerDay }: McpConfig) {
   const { db, close } = await openReadOnlyDatabase(database);
   const services = createServices({
     repositories: createRepositories(db),
     adapters: createAdapterRegistry([]),
     reportError,
   });
+  const countCall = createCallLimiter({ maxPerDay: maxCallsPerDay });
+  const userId = SEED_USER_ID;
   return {
     createMcpServer: () =>
-      createMcpServer({ services, userId: SEED_USER_ID, allowPrivateNotes, reportError }),
+      createMcpServer({ services, userId, allowPrivateNotes, countCall, reportError }),
     close,
   };
 }

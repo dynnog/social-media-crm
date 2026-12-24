@@ -4,7 +4,15 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { Providers } from '../src/app/providers';
 import { BriefingsScreen } from '../src/components/briefings/briefings-screen';
-import { apiError, installFakeApi, makeAccount, makeBriefing, makeContact, makePost } from './fake-api';
+import {
+  apiError,
+  installFakeApi,
+  makeAccount,
+  makeBriefing,
+  makeContact,
+  makePost,
+  makeUsage,
+} from './fake-api';
 
 const instagram = makeAccount('instagram', 'insta.main');
 const accounts = [instagram];
@@ -185,6 +193,26 @@ describe('briefing', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
+  it('says when today is used up, and does not offer to try again', async () => {
+    const usage = makeUsage();
+    const api = installFakeApi({ accounts, posts, briefings: [older], usage });
+    const user = renderScreen();
+    await briefing();
+    const button = screen.getByRole('button', { name: 'Generate new briefing' });
+    expect(button).toBeEnabled();
+    // It was used up on another device in the meantime.
+    api.intercept(/generate$/, () => {
+      usage.manualBriefings.left = 0;
+      return apiError(429, 'QUOTA_EXCEEDED', 'You can write one new briefing a day.');
+    });
+    await user.click(button);
+    expect(await screen.findByText(/You can write another one tomorrow/)).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('You can write one new briefing a day.');
+    expect(button).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+    expect((await briefing()).getByText('Summary of older')).toBeInTheDocument();
+  });
+
   it('invites to generate the first one', async () => {
     installFakeApi({ accounts, posts });
     renderScreen();
@@ -195,6 +223,25 @@ describe('briefing', () => {
 describe('repurposing', () => {
   const generate = () => screen.getByRole('button', { name: 'Generate drafts' });
   const draftOf = (platform: string) => screen.findByLabelText(`${platform} draft`);
+
+  it('shows how many drafts are left, and does not ask for more', async () => {
+    const usage = makeUsage({ aiDrafts: { limit: 100, left: 1 } });
+    installFakeApi({ accounts, posts, usage });
+    const user = renderScreen();
+    await user.click(screen.getByRole('button', { name: 'Repurpose' }));
+    expect(await screen.findByText('1 of 100 AI drafts left this month.')).toBeInTheDocument();
+    await user.type(screen.getByLabelText('Title'), 'A');
+    await user.type(screen.getByLabelText('Transcript, summary or text'), 'B');
+    await user.click(screen.getByRole('button', { name: 'X' }));
+    expect(generate()).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: 'Threads' }));
+    expect(generate()).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Threads' }));
+    usage.aiDrafts.left = 0;
+    await user.click(generate());
+    expect(await screen.findByText('0 of 100 AI drafts left this month.')).toBeInTheDocument();
+    expect(generate()).toBeDisabled();
+  });
 
   it('turns a pasted video transcript into drafts to edit and copy', async () => {
     const api = installFakeApi({ accounts, posts });

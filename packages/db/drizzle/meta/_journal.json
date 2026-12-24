@@ -43,6 +43,13 @@
       "when": 1798068988440,
       "tag": "0005_linkedin_crm_handle",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798099331540,
+      "tag": "0006_cost_quota_hardening",
+      "breakpoints": true
     }
   ]
 }

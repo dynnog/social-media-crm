@@ -9,7 +9,9 @@ import {
   MAX_LINKEDIN_CSV_BYTES,
   MockMetaAdapter,
   MockXAdapter,
+  RateLimitError,
   stableId,
+  X_COSTS,
   xFollowingImportResultSchema,
   type Repositories,
 } from '@social-crm/core';
@@ -24,9 +26,8 @@ import {
 } from '@social-crm/db';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createServices } from '../src/index.js';
+import { createServices, type ServiceDependencies } from '../src/index.js';
 import { buildServer } from '../src/server.js';
-import type { ReadLimits } from '../src/services/x-budget.js';
 
 const ORIGIN = 'http://localhost:3000';
 /** Two hours after the newest demo posts, so that a window of days cuts the feed in two. */
@@ -42,7 +43,9 @@ let app: FastifyInstance;
 let x: MockXAdapter;
 let meta: MockMetaAdapter;
 
-async function start(options: { xReadLimits?: ReadLimits; watchlistWindowDays?: number } = {}) {
+async function start(
+  options: Partial<Pick<ServiceDependencies, 'quotas' | 'watchlistWindowDays' | 'now'>> = {},
+) {
   x = new MockXAdapter({ now: () => NOW });
   meta = new MockMetaAdapter({ now: () => NOW });
   const services = createServices({
@@ -304,8 +307,15 @@ describe('POST /api/contacts/import/x-following', () => {
     expect(response.statusCode).toBe(200);
     return xFollowingImportResultSchema.parse(response.json());
   };
-  const readsToday = () =>
-    repositories.usage.get({ userId: SEED_USER_ID, platform: 'x', day: '2026-01-15' });
+  const month = {
+    userId: SEED_USER_ID,
+    meter: 'x_spend' as const,
+    accountId: X,
+    period: '2026-01',
+  };
+  /** In accounts read, which cost a cent each. */
+  const paidFor = async () => (await repositories.usage.get(month)) / X_COSTS.user;
+  const cents = (amount: number) => amount * 10_000;
 
   it('adds whom the user follows, outside the feed, and leaves contacts alone', async () => {
     const maya = await repositories.contacts.find(SEED_USER_ID, MAYA);
@@ -320,8 +330,39 @@ describe('POST /api/contacts/import/x-following', () => {
       tags: [],
       handles: [{ platform: 'x', handle: 'harborcoffee' }],
     });
-    expect(await readsToday()).toBe(5);
-    expect(await imported()).toEqual({ imported: 0, skipped: 5, budgetLimited: false });
+    expect(await paidFor()).toBe(5);
+  });
+
+  it('works once a month for each account, and again in the next', async () => {
+    expect(await imported()).toMatchObject({ imported: 4 });
+    const refused = expectError(await run(), 429);
+    expect(refused.code).toBe('QUOTA_EXCEEDED');
+    expect(refused.message).toContain('2026-02-01');
+    expect(await paidFor()).toBe(5);
+    // Another X account has an import of its own.
+    expect(await imported({ connectedAccountId: SEED_ACCOUNTS.xBuilds.id })).toMatchObject({ skipped: 5 });
+
+    for (const [time, status] of [
+      ['2026-01-31T23:59:59.999Z', 429],
+      ['2026-02-01T00:00:00.000Z', 200],
+      ['2026-02-28T12:00:00.000Z', 429],
+    ] as const) {
+      await app.close();
+      await start({ now: () => new Date(time) });
+      expect((await run()).statusCode, time).toBe(status);
+    }
+  });
+
+  it('is only used up once, even by two at the same moment', async () => {
+    const both = await Promise.all([run(), run()]);
+    expect(both.map(({ statusCode }) => statusCode).sort()).toEqual([200, 429]);
+    expect(await paidFor()).toBe(5);
+  });
+
+  it('is not used up by an import that failed', async () => {
+    vi.spyOn(x, 'fetchFollowing').mockRejectedValueOnce(new RateLimitError('x', null));
+    expect(expectError(await run(), 429).code).toBe('RATE_LIMITED');
+    expect(await imported()).toMatchObject({ imported: 4 });
   });
 
   it('adds the new ones to the feed only if asked to', async () => {
@@ -337,29 +378,29 @@ describe('POST /api/contacts/import/x-following', () => {
   });
 
   it.each([
-    ['per day', { perSync: 100, perDay: 3 }],
-    ['per import', { perSync: 3, perDay: 100 }],
-  ])('stops at the limit %s', async (_name, xReadLimits) => {
+    ['for the month', { perSync: cents(100), perMonth: cents(3) }],
+    ['per import', { perSync: cents(3), perMonth: cents(100) }],
+  ])('stops at the spending limit %s', async (_name, xSpend) => {
     await app.close();
-    await start({ xReadLimits });
+    await start({ quotas: { xSpend } });
     expect(await imported()).toEqual({ imported: 2, skipped: 1, budgetLimited: true });
-    expect(await readsToday()).toBe(3);
-    if (xReadLimits.perDay > 3) return;
+    expect(await paidFor()).toBe(3);
+  });
+
+  it('does not count as this month’s import if there was no money for it', async () => {
+    await repositories.usage.reserve(month, { wanted: 1, minimum: 1, cap: cents(500), size: cents(500) });
     expect(await imported()).toEqual({ imported: 0, skipped: 0, budgetLimited: true });
-    expect(await readsToday()).toBe(3);
+    await repositories.usage.release(month, cents(1));
+    // Sync, replies and imports share the limit, so there is only room for one.
+    expect(await imported()).toEqual({ imported: 0, skipped: 1, budgetLimited: true });
+    expectError(await run(), 429);
   });
 
   it('does not blame a limit that left room for everyone', async () => {
     await app.close();
-    await start({ xReadLimits: { perSync: 20, perDay: 100 } });
+    await start({ quotas: { xSpend: { perSync: cents(20), perMonth: cents(100) } } });
     expect(await imported({ limit: 50 })).toEqual({ imported: 4, skipped: 1, budgetLimited: false });
-    expect(await readsToday()).toBe(5);
-  });
-
-  it('shares the limit for the day with sync', async () => {
-    const day = { userId: SEED_USER_ID, platform: 'x' as const, day: '2026-01-15' };
-    await repositories.usage.reserve(day, 199, 1, 200);
-    expect(await imported()).toEqual({ imported: 0, skipped: 1, budgetLimited: true });
+    expect(await paidFor()).toBe(5);
   });
 
   it('checks the account and the limit before it reads anything', async () => {

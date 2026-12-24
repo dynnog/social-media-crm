@@ -125,4 +125,16 @@ describe('notifications of the phone', () => {
     expect(await sendLocalNotification(notice)).toBe(false);
     expect(await requestNotificationPermission()).toBe(false);
   });
+
+  it('set up how they are shown only once', async () => {
+    // As if the app had just been started. Comes last, because the tests above have loaded it already.
+    jest.resetModules();
+    const fresh = await import('../src/lib/notifications');
+    const { setNotificationHandler } = await import('expo-notifications');
+    expect(await fresh.requestNotificationPermission()).toBe(true);
+    for (let sent = 0; sent < 3; sent += 1) expect(await fresh.sendLocalNotification(notice)).toBe(true);
+    expect(setNotificationHandler).toHaveBeenCalledTimes(1);
+    const [handler] = jest.mocked(setNotificationHandler).mock.calls[0] ?? [];
+    expect(await handler?.handleNotification({} as never)).toMatchObject({ shouldShowBanner: true });
+  });
 });

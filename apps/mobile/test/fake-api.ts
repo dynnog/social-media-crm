@@ -16,6 +16,7 @@ import {
   type RepurposeInput,
   type SyncReport,
   type UnifiedComment,
+  type UsageOverview,
 } from '@social-crm/core/client';
 
 const USER_ID = '00000000-0000-4000-8000-000000000000';
@@ -130,6 +131,15 @@ export const makeBriefing = (key: string): AiBriefing => ({
   createdAt: '2026-01-15T12:00:00.000Z',
 });
 
+/** Nothing is used up. */
+export const makeUsage = (overrides: Partial<UsageOverview> = {}): UsageOverview => ({
+  monthEndsAt: '2026-02-01T00:00:00.000Z',
+  x: { accounts: [], capCents: 500, watched: 0, watchedLimit: 25, replyLinksAllowed: false },
+  manualBriefings: { limit: 1, left: 1 },
+  aiDrafts: { limit: 100, left: 100 },
+  ...overrides,
+});
+
 export const apiError = (status: number, code: string, message: string): Response =>
   Response.json({ error: { code, message } }, { status });
 
@@ -191,6 +201,7 @@ export function installFakeApi(data: {
         oauthEnabled: { meta: false, threads: false, x: false },
       });
     }
+    if (path === '/api/usage') return Response.json(makeUsage());
     if (path === '/api/accounts') return Response.json({ items: accounts });
     if (path === '/api/sync') {
       const report: SyncReport = { accounts: [], newPosts: 2, newComments: 1, budgetLimited: false };

@@ -1,5 +1,6 @@
 import {
   countCharacters,
+  describeDraftsLeft,
   MAX_SOURCE_CHARACTERS,
   PLATFORM_LABELS,
   POST_LIMITS,
@@ -10,7 +11,7 @@ import {
   type SourcePlatform,
 } from '@social-crm/core/client';
 import { useState } from 'react';
-import { useOwnPosts, useRepurpose } from '../lib/queries';
+import { useOwnPosts, useRepurpose, useUsage } from '../lib/queries';
 import { useCopy } from './deep-link-reply';
 import { PlatformLabel } from './platform-label';
 import { Sheet } from './sheet';
@@ -64,12 +65,14 @@ export function RepurposeModal({ onClose }: { onClose: () => void }) {
   const [notes, setNotes] = useState('');
   const ownPosts = useOwnPosts();
   const repurpose = useRepurpose();
+  const draftQuota = useUsage().data?.aiDrafts;
 
   const isTooLong = content.trim().length > MAX_SOURCE_CHARACTERS;
   const hasSource = usesPost
     ? postId !== null
     : title.trim() !== '' && content.trim() !== '' && !isTooLong;
-  const canGenerate = hasSource && targets.length > 0 && !repurpose.isPending;
+  const isOverQuota = draftQuota !== undefined && targets.length > draftQuota.left;
+  const canGenerate = hasSource && targets.length > 0 && !isOverQuota && !repurpose.isPending;
   const toggle = (platform: RepurposeTarget) =>
     setTargets(
       targets.includes(platform)
@@ -159,6 +162,11 @@ export function RepurposeModal({ onClose }: { onClose: () => void }) {
         <Notice>
           <Txt tone="danger">Couldn't write the drafts. {repurpose.error.message}</Txt>
         </Notice>
+      )}
+      {draftQuota && (
+        <Txt size="small" tone={isOverQuota || draftQuota.left === 0 ? 'danger' : 'muted'}>
+          {describeDraftsLeft(draftQuota)}
+        </Txt>
       )}
       <Button
         label={repurpose.isPending ? 'Writing… This can take a minute or two' : 'Generate drafts'}

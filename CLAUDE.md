@@ -83,15 +83,49 @@ uses its own database, `.data/pglite-live`. All settings are described in `.env.
 - **Tests never call a real platform.** Live adapters and logins take an `HttpClient`; tests pass
   `fakeHttp` from `packages/core/test/support`.
 - **The feed reads only the database.** `SyncService` is the only thing that reads from platforms.
-- **X reads cost money.** Every X read must reserve from the `ReadBudget` first. The limits are
-  `X_MAX_READS_PER_SYNC` (100) and `X_MAX_READS_PER_DAY` (200, UTC), counted in
-  `api_usage_ledger`. Reaching one ends the sync with `budgetLimited: true`, not an error.
+- **X costs money.** See "What X costs" below.
 - **Watchlist window:** posts by watched accounts older than `WATCHLIST_WINDOW_DAYS` (3, from 1 to
   30) are not read, through `since` in `PostQuery`. X gets it as `start_time`, so it does not bill
   older posts. Meta cannot be asked, so the adapter drops them. Own posts and mentions have no window.
 - **Watchlist:** contacts tagged `watchlist` are the accounts whose posts are read. The next sync
   picks up any change to them.
 - **Logins:** `meta` (Instagram and Facebook), `threads` and `x` have separate app credentials.
+
+## What X costs
+
+X charges for each post and profile it returns, and for each reply. `X_COSTS` in
+`packages/core/src/spending.ts` has the prices, for accounts that do not own the developer app.
+
+- **Money is whole micro-USD** (`1_000_000` is $1). Never add up fractions of a dollar or cent.
+- **Reserve first.** `LiveXAdapter` reserves the most a request can cost from the `SpendBudget`
+  before sending it, and releases the rest. After a timeout it keeps it, because X may have billed.
+- **Limits** are for each X account: `X_MAX_MONTHLY_SPEND_CENTS` (500, by UTC month) and
+  `X_MAX_SYNC_SPEND_CENTS` (100, not for replies). Reaching one ends a sync with
+  `budgetLimited: true`, keeping what was read. A reply fails with `SpendCapReachedError` (429).
+- **Own posts are read once**, from `since_id` on, because `LiveXAdapter` has `fetchMetrics`. New
+  comments on them are found by counting again: up to 5 posts from the last 3 days, each every 12
+  hours at most (`REFRESH` in `sync.service.ts`). Meta is free, so there they are read every time.
+- **Profiles** cost twice as much as posts. Never request `author_id` as an expansion: that buys the
+  same people with every page. `ProfileCache` (`platform_profile_cache`) remembers them, for
+  `X_PROFILE_CACHE_DAYS` (7) for authors, and for good to find a watched account by its id. It is
+  public data and the one table that all users share.
+- **Watchlist:** a sync reads the first `X_MAX_WATCHLIST_ACCOUNTS` (25) handles, and says so if there
+  are more.
+- **Links in replies** are refused with `ReplyLinkBlockedError` (422) before anything is recorded,
+  unless `X_ALLOW_REPLY_LINKS=true`. `findLink()` also counts bare domains, as X does.
+- **Following** can be imported once a month for each X account (429).
+
+## Limits
+
+`usage_ledger` counts whatever is limited for a day or month, through `UsageRepository.reserve()`,
+which is atomic. `UsageMeter` lists the limits, and `DEFAULT_QUOTAS` in `apps/api/src/quotas.ts` has
+their defaults. To add one, add a meter; it needs no migration.
+
+- **Briefings:** `MAX_MANUAL_BRIEFINGS_PER_DAY` (1), by `BRIEFING_TIMEZONE`, besides the morning one.
+- **Drafts:** `MAX_AI_DRAFTS_PER_MONTH` (100). Each platform asked for is one draft, all or nothing.
+- **What fails does not count:** if the AI or the import fails, it is given back.
+- **Passing one** is a `QuotaExceededError` (429, `QUOTA_EXCEEDED`), before the AI or X is asked.
+- **`GET /api/usage`** shows how much is left. The apps reload it after anything that counts.
 
 ## Replies are never posted twice
 
@@ -130,7 +164,7 @@ under the other filters.
 
 | Route | Does |
 | --- | --- |
-| `POST /api/briefings/generate` | Writes and stores a briefing now (201). 409 while one is being written. |
+| `POST /api/briefings/generate` | Writes and stores a briefing now (201). 409 while one is being written, 429 once the day's are used up. |
 | `GET /api/briefings` | Newest first, with `limit` and `cursor` |
 | `GET /api/briefings/latest` | `{ "briefing": ... }`, or `null` in it if there is none |
 | `POST /api/ai/repurpose` | Drafts for other platforms, from `sourcePostId` or from `title`, `contentOrTranscript` and `sourcePlatform`. Not stored. |
@@ -229,6 +263,8 @@ Android 17 keeps apps from the local network until the user allows it. If Expo G
 - **Private notes** are left out unless `MCP_ALLOW_PRIVATE_NOTES=true`. The search then skips them
   too (`searchNotes: false`), because a match would reveal what they say. Follow-up notes are shown.
 - **stdout belongs to the protocol.** Log only with `log()` in `startup.ts`, which writes to stderr.
+- **`MCP_MAX_CALLS_PER_DAY`** (1,000, UTC) limits tool calls and resources of all agents together. It
+  is counted in memory, by one `CallLimiter` for all connections, because this app cannot write.
 - **HTTP** keeps no sessions. In this order, it checks the host and origin (403), the bearer token
   (401), the method (405) and the size of the body (413, over 64 KB). It does not start without a
   strong `MCP_AUTH_TOKEN`. Only `GET /health` is open.
@@ -272,7 +308,7 @@ header cannot connect.
 | `GET /api/feed?contactId=` | Posts by that contact's handles |
 | `POST /api/contacts/feed-selection` | `includeIds` and `excludeIds`: adds or removes the `watchlist` tag, up to 200 contacts, all or nothing |
 | `POST /api/contacts/import/linkedin-csv` | `{ csv }`: the `Connections.csv` from LinkedIn's data export, up to 2 MB and 2,000 rows |
-| `POST /api/contacts/import/x-following` | Whom an X account follows, up to 100. Costs money in live mode. |
+| `POST /api/contacts/import/x-following` | Whom an X account follows, up to 100, once a month. Costs money in live mode. |
 
 - **"Show in feed"** in the web app is the `watchlist` tag and nothing else. Do not store it twice.
 - **Imports** only add contacts, through `createMissing()`: someone whose handle is known is skipped
@@ -280,7 +316,7 @@ header cannot connect.
 - **LinkedIn** is only a platform for contact handles. There is no adapter, and it must never be
   scraped: people come from the user's own export, read by `parseLinkedInConnections()`.
   `linkedInHandleOf()` is the only place that accepts a profile link.
-- **X following** reserves from the same `ReadBudget` as sync (`x-budget.ts`). It needs the login
+- **X following** spends from the same limits as sync (`x-budget.ts`). It needs the login
   permission `follows.read`, so accounts connected before that have to be reconnected.
 - **Handles and tags** are normalized by the Zod schemas in `core`: trimmed, lowercase, without `@`
   or repeats. That is how a post's `authorHandle` finds its contact.

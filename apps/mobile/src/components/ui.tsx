@@ -186,13 +186,14 @@ export function ErrorState({
 }: {
   title: string;
   error: Error | null;
-  onRetry: () => void;
+  /** Left out if trying again cannot help. */
+  onRetry?: (() => void) | undefined;
 }) {
   return (
     <Notice>
       <Txt bold>{title}</Txt>
       {error && <Txt tone="muted">{error.message}</Txt>}
-      <Button label="Try again" onPress={onRetry} />
+      {onRetry && <Button label="Try again" onPress={onRetry} />}
     </Notice>
   );
 }

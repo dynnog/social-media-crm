@@ -23,15 +23,18 @@ export function ErrorState({
 }: {
   title: string;
   error: Error | null;
-  onRetry: () => void;
+  /** Left out if trying again cannot help. */
+  onRetry?: (() => void) | undefined;
 }) {
   return (
     <div role="alert" className="rounded-xl border border-line bg-surface p-6 text-center">
       <p className="font-semibold">{title}</p>
       {error && <p className="mt-1 text-sm text-muted">{error.message}</p>}
-      <Button className="mt-4" onClick={onRetry}>
-        Try again
-      </Button>
+      {onRetry && (
+        <Button className="mt-4" onClick={onRetry}>
+          Try again
+        </Button>
+      )}
     </div>
   );
 }

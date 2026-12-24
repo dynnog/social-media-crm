@@ -15,6 +15,7 @@ import {
   repurposeResultSchema,
   syncReportSchema,
   unifiedCommentSchema,
+  usageOverviewSchema,
   xFollowingImportResultSchema,
   type AccountOverview,
   type AiBriefing,
@@ -40,6 +41,7 @@ import {
   type SetFeedSelectionInput,
   type SyncReport,
   type UnifiedComment,
+  type UsageOverview,
   type XFollowingImportResult,
 } from '@social-crm/core';
 import { z } from 'zod';
@@ -166,6 +168,9 @@ export const loginUrl = (provider: OAuthProviderName): string =>
 
 export const fetchCapabilities = (signal?: AbortSignal): Promise<Capabilities> =>
   request('/api/config/capabilities', capabilitiesSchema, { signal });
+
+export const fetchUsage = (signal?: AbortSignal): Promise<UsageOverview> =>
+  request('/api/usage', usageOverviewSchema, { signal });
 
 const jsonRequest = (method: 'POST' | 'PATCH', body: object): RequestInit => ({
   method,

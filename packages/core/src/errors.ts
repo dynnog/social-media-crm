@@ -65,3 +65,23 @@ export class PlatformMismatchError extends DomainError {
     super(`This ${PLATFORM_LABELS[accountPlatform]} account cannot be used here; expected ${expected.map((platform) => PLATFORM_LABELS[platform]).join(' or ')}`);
   }
 }
+
+/** Something that may only be done so many times a day or a month was done that often. */
+export class QuotaExceededError extends DomainError {
+  readonly code = 'QUOTA_EXCEEDED';
+}
+
+/** X charges much more for replies with a link, so they are off unless the user allows them. */
+export class ReplyLinkBlockedError extends DomainError {
+  readonly code = 'REPLY_LINK_BLOCKED';
+
+  constructor(
+    /** What X would turn into a link. */
+    readonly link: string,
+  ) {
+    const shown = link.length > 80 ? `${link.slice(0, 80)}…` : link;
+    super(
+      `Links in X replies are turned off, because X can charge $0.20 for each. X may take "${shown}" for one. Remove it or put a space in it, or reply on X itself.`,
+    );
+  }
+}

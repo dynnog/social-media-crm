@@ -127,6 +127,36 @@ export interface Capabilities {
   oauthEnabled: { meta: boolean; threads: boolean; x: boolean };
 }
 
+export interface QuotaStatus {
+  limit: number;
+  left: number;
+}
+
+/** How much of each limit is used up. Months are UTC. */
+export interface UsageOverview {
+  /** When the monthly limits start over. */
+  monthEndsAt: IsoTimestamp;
+  x: {
+    accounts: {
+      connectedAccountId: string;
+      /** This month, rounded up. */
+      spentCents: number;
+      /** Whether whom it follows was imported this month, which can be done once. */
+      followingImported: boolean;
+    }[];
+    /** For each account. */
+    capCents: number;
+    /** X accounts chosen for the feed. A sync reads only the first `watchedLimit` of them. */
+    watched: number;
+    watchedLimit: number;
+    replyLinksAllowed: boolean;
+  };
+  /** For today, on the clock that the morning briefing goes by. */
+  manualBriefings: QuotaStatus;
+  /** For this month. */
+  aiDrafts: QuotaStatus;
+}
+
 /** Stands in for authors whose handle the platform withheld, so it identifies nobody. */
 export const UNKNOWN_HANDLE = 'unknown';
 
@@ -227,7 +257,7 @@ export interface XFollowingImportResult {
   imported: number;
   /** Already a contact. */
   skipped: number;
-  /** True if the read limit may have left some out. */
+  /** True if the spending limit may have left some out. */
   budgetLimited: boolean;
 }
 

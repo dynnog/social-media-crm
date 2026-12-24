@@ -50,7 +50,10 @@
         "ANTHROPIC_API_KEY",
         "ANTHROPIC_MODEL",
         "ANTHROPIC_MAX_TOKENS",
-        "BRIEFING_*"
+        "BRIEFING_*",
+        "WATCHLIST_WINDOW_DAYS",
+        "MAX_MANUAL_BRIEFINGS_PER_DAY",
+        "MAX_AI_DRAFTS_PER_MONTH"
       ]
     }
   }

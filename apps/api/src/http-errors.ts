@@ -10,11 +10,13 @@ import {
   OAuthNotConfiguredError,
   OAuthRejectedError,
   PlatformMismatchError,
+  QuotaExceededError,
   RateLimitError,
-  ReadBudgetExceededError,
   redactSecrets,
+  ReplyLinkBlockedError,
   ReplyNotSupportedError,
   ReplyOutcomeUnknownError,
+  SpendCapReachedError,
   SpendLimitError,
   ValidationError,
   type ApiErrorBody,
@@ -36,9 +38,9 @@ function statusOf(error: DomainError): number {
   if (error instanceof ReplyOutcomeUnknownError) return 409;
   // The request is fine, but the account's state prevents it until it is reconnected.
   if (error instanceof AuthExpiredError) return 409;
-  if (error instanceof ReplyNotSupportedError) return 422;
-  if (error instanceof RateLimitError) return 429;
-  if (error instanceof ReadBudgetExceededError || error instanceof SpendLimitError) return 429;
+  if (error instanceof ReplyNotSupportedError || error instanceof ReplyLinkBlockedError) return 422;
+  if (error instanceof RateLimitError || error instanceof QuotaExceededError) return 429;
+  if (error instanceof SpendCapReachedError || error instanceof SpendLimitError) return 429;
   if (error instanceof AiProviderError) {
     if (error.code === 'AI_RATE_LIMITED' || error.code === 'AI_SPEND_LIMIT') return 429;
     return error.code === 'AI_UNAVAILABLE' ? 503 : 502;

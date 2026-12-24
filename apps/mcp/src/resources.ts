@@ -1,4 +1,5 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { CallLimiter } from './call-limiter.js';
 import { describeFailure } from './failure.js';
 import type { CrmReader } from './reader.js';
 
@@ -7,8 +8,9 @@ const UNANSWERED_POSTS = 10;
 export function registerResources(
   server: McpServer,
   reader: CrmReader,
-  reportError: (error: unknown) => void,
+  hooks: { countCall: CallLimiter; reportError: (error: unknown) => void },
 ): void {
+  const { countCall, reportError } = hooks;
   function addResource(resource: {
     name: string;
     uri: string;
@@ -20,6 +22,7 @@ export function registerResources(
     const mimeType = 'application/json';
     server.registerResource(name, uri, { title, description, mimeType }, async () => {
       try {
+        countCall();
         return { contents: [{ uri, mimeType, text: JSON.stringify(await read()) }] };
       } catch (error) {
         // Its message is sent to the agent.

@@ -29,6 +29,7 @@ import {
   fetchContact,
   fetchContacts,
   fetchFeed,
+  fetchUsage,
   generateBriefing,
   recordInteraction,
   repurposeContent,
@@ -81,6 +82,7 @@ const CONTACTS_KEY = 'contacts';
 const ACCOUNTS_KEY = ['accounts'];
 const CONNECTION_KEY = ['connection'];
 const BRIEFINGS_KEY = ['briefings'];
+const USAGE_KEY = ['usage'];
 const contactListKey = [CONTACTS_KEY, 'list'];
 const contactKey = (contactId: string) => [CONTACTS_KEY, 'detail', contactId];
 const commentsKey = (postId: string) => [COMMENTS_KEY, postId];
@@ -127,12 +129,17 @@ export function useConnection() {
   });
 }
 
+/** How much of the limits is used up. Reload it after anything that counts towards one. */
+export function useUsage() {
+  return useQuery({ queryKey: USAGE_KEY, queryFn: ({ signal }) => fetchUsage(signal) });
+}
+
 export function useSync() {
   const invalidate = useInvalidate();
   return useMutation({
     mutationFn: syncNow,
     // Also after a failure: part of the work may have been saved.
-    onSettled: () => invalidate([FEED_KEY], [COMMENTS_KEY], ACCOUNTS_KEY, [CONTACTS_KEY]),
+    onSettled: () => invalidate([FEED_KEY], [COMMENTS_KEY], ACCOUNTS_KEY, [CONTACTS_KEY], USAGE_KEY),
   });
 }
 
@@ -194,6 +201,7 @@ export function useReply(
       if (doubt) callbacks.onDoubt({ ...draft, doubt });
       if (error instanceof ApiError && error.code === 'AUTH_EXPIRED') void invalidate(ACCOUNTS_KEY);
     },
+    onSettled: () => void invalidate(USAGE_KEY),
     onSuccess(reply) {
       queryClient.setQueryData<InfiniteData<CommentThread>>(commentsKey(post.id), (thread) =>
         thread && {
@@ -289,7 +297,7 @@ export function useFeedSelection() {
   const invalidate = useInvalidate();
   return useMutation({
     mutationFn: (selection: FeedSelection) => setFeedSelection(selection),
-    onSuccess: () => invalidate([CONTACTS_KEY], [FEED_KEY], [COMMENTS_KEY]),
+    onSuccess: () => invalidate([CONTACTS_KEY], [FEED_KEY], [COMMENTS_KEY], USAGE_KEY),
   });
 }
 
@@ -333,6 +341,8 @@ export function useGenerateBriefing(onGenerated: () => void) {
   const invalidate = useInvalidate();
   return useMutation({
     mutationFn: generateBriefing,
+    // Also after a refusal, which may be news to this screen.
+    onSettled: () => void invalidate(USAGE_KEY),
     onSuccess(briefing) {
       queryClient.setQueryData<InfiniteData<Page<AiBriefing>>>(BRIEFINGS_KEY, (list) => {
         const [first, ...rest] = list?.pages ?? [];
@@ -347,7 +357,11 @@ export function useGenerateBriefing(onGenerated: () => void) {
 }
 
 export function useRepurpose() {
-  return useMutation({ mutationFn: repurposeContent });
+  const invalidate = useInvalidate();
+  return useMutation({
+    mutationFn: repurposeContent,
+    onSettled: () => void invalidate(USAGE_KEY),
+  });
 }
 
 /** How many posts need a reply, across all accounts. */

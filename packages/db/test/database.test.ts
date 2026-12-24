@@ -67,10 +67,12 @@ describe('migrated and seeded database', () => {
       'crm_contacts',
       'metric_snapshots',
       'oauth_states',
+      'platform_profile_cache',
       'reply_outbox',
       'sync_states',
       'unified_comments',
       'unified_posts',
+      'usage_ledger',
       'users',
     ]);
   });

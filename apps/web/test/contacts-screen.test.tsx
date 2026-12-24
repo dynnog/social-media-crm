@@ -4,7 +4,15 @@ import { describe, expect, it, vi } from 'vitest';
 import { Providers } from '../src/app/providers';
 import { ContactsScreen } from '../src/components/contacts/contacts-screen';
 import { SiteNav } from '../src/components/site-nav';
-import { apiError, installFakeApi, makeAccount, makeComment, makeContact, makePost } from './fake-api';
+import {
+  apiError,
+  installFakeApi,
+  makeAccount,
+  makeComment,
+  makeContact,
+  makePost,
+  makeUsage,
+} from './fake-api';
 
 const path = vi.hoisted(() => ({ current: '/contacts' }));
 vi.mock('next/navigation', () => ({ usePathname: () => path.current }));
@@ -616,6 +624,16 @@ describe('choosing whose posts are in the feed', () => {
     expect(toggleOf('Northlight Studio')).not.toBeChecked();
   });
 
+  it('warns if more X accounts are chosen than a sync reads', async () => {
+    const usage = makeUsage();
+    usage.x.watched = 31;
+    installFakeApi({ accounts, posts, contacts, usage });
+    const user = renderScreen();
+    await user.click(await screen.findByRole('button', { name: 'Manage feed contacts' }));
+    const picker = await dialog('Contacts in your feed');
+    expect(await picker.findByRole('alert')).toHaveTextContent(/31 X accounts.* first 25 /);
+  });
+
   it('keeps the picker open if saving fails, and can show only those chosen', async () => {
     const api = installFakeApi({ accounts, posts, contacts });
     api.intercept(/feed-selection$/, () => apiError(400, 'VALIDATION_FAILED', 'Too many tags'));
@@ -725,12 +743,23 @@ describe('importing contacts', () => {
     await user.type(limit, '20');
     await user.click(drawer.getByRole('checkbox', { name: /^Add directly to feed/ }));
     await user.click(submit);
-    expect(await drawer.findByText(/Your read limit for X left no room for more/)).toBeInTheDocument();
+    expect(await drawer.findByText(/Your spending limit for X left no room for more/)).toBeInTheDocument();
     const connectedAccountId = xAccount.id;
     expect(api.to(/x-following$/).map(({ body }) => body)).toEqual([
       { connectedAccountId, limit: 50, addToFeed: false },
       { connectedAccountId, limit: 20, addToFeed: true },
     ]);
+  });
+
+  it('cannot import from the same X account twice a month', async () => {
+    const usage = makeUsage();
+    const spent = { connectedAccountId: xAccount.id, spentCents: 50, followingImported: true };
+    usage.x.accounts = [spent];
+    installFakeApi({ accounts, posts, contacts, usage });
+    const { user, drawer } = await openImport();
+    await user.click(drawer.getByRole('button', { name: 'X Following' }));
+    expect(await drawer.findByText(/already imported .* again from 2026-02-01\./)).toBeInTheDocument();
+    expect(drawer.getByRole('button', { name: 'Import from X' })).toBeDisabled();
   });
 
   it('needs an X account that is connected', async () => {

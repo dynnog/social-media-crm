@@ -5,8 +5,13 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { openLocalDatabase, seedDatabase, type DatabaseConnection } from '@social-crm/db';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ConfigError, readHttpConfig, readStdioConfig } from '../src/config.js';
-import { createMcpHttpServer, createMcpServer } from '../src/index.js';
-import { createWatchedServices, USER } from './support.js';
+import {
+  createCallLimiter,
+  createMcpHttpServer,
+  createMcpServer,
+  type CallLimiter,
+} from '../src/index.js';
+import { createWatchedServices, manyCalls, USER } from './support.js';
 
 const TOKEN = 'test-token-0123456789-abcdefghijklmnop';
 const PUBLIC_HOST = 'crm.example.com';
@@ -14,6 +19,7 @@ const PUBLIC_HOST = 'crm.example.com';
 let connection: DatabaseConnection;
 let server: Server;
 let port: number;
+let countCall: CallLimiter;
 let forbidden: ReturnType<typeof createWatchedServices>['forbidden'];
 const makeServer = vi.fn();
 const reportError = vi.fn();
@@ -22,8 +28,11 @@ beforeAll(async () => {
   connection = await openLocalDatabase();
   await seedDatabase(connection.db);
   const watched = createWatchedServices(connection);
+  countCall = manyCalls();
   forbidden = watched.forbidden;
-  makeServer.mockImplementation(() => createMcpServer({ services: watched.services, ...USER }));
+  makeServer.mockImplementation(() =>
+    createMcpServer({ services: watched.services, ...USER, countCall: () => countCall() }),
+  );
   server = createMcpHttpServer({
     createMcpServer: makeServer,
     authToken: TOKEN,
@@ -228,6 +237,29 @@ it('serves the official client from start to finish', async () => {
   await client.close();
 });
 
+it('has one limit of calls a day for all connections, and stays healthy beyond it', async () => {
+  countCall = createCallLimiter({ maxPerDay: 2 });
+  const ask = async () => {
+    const params = { name: 'get_connected_accounts', arguments: {} };
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params });
+    const answer = await post({}, body);
+    expect(answer.status).toBe(200);
+    return JSON.parse(answer.body) as { result: { isError?: boolean; structuredContent: object } };
+  };
+  // Each request gets a server of its own.
+  const results = await Promise.all([ask(), ask(), ask(), ask()]);
+  expect(makeServer).toHaveBeenCalledTimes(4);
+  expect(results.filter(({ result }) => result.isError)).toHaveLength(2);
+  expect((await ask()).result.structuredContent).toMatchObject({
+    error: { code: 'QUOTA_EXCEEDED', message: expect.stringContaining('Rate limit') as string },
+  });
+  // Those without the token do not use it up, and are not told about it.
+  expect((await post({ authorization: undefined })).status).toBe(401);
+  expect((await send('GET', '/health')).status).toBe(200);
+  expect((await post()).status).toBe(200);
+  countCall = manyCalls();
+});
+
 it('refuses the official client without the token', async () => {
   const client = new Client({ name: 'test', version: '1' });
   const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`));
@@ -241,6 +273,7 @@ describe('settings', () => {
     expect(readHttpConfig(valid)).toEqual({
       database: { kind: 'pglite', dataDir: expect.stringMatching(/\.data[\\/]pglite$/) as string },
       allowPrivateNotes: false,
+      maxCallsPerDay: 1_000,
       authToken: TOKEN,
       host: '127.0.0.1',
       port: 4_100,
@@ -255,11 +288,13 @@ describe('settings', () => {
       MCP_PORT: '5000',
       MCP_ALLOWED_HOSTS: 'Crm.example.com, my-pc.tail1234.ts.net',
       MCP_ALLOW_PRIVATE_NOTES: 'true',
+      MCP_MAX_CALLS_PER_DAY: '50',
       ADAPTER_MODE: 'live',
     });
     expect(config).toMatchObject({
       database: { dataDir: expect.stringMatching(/pglite-live$/) as string },
       allowPrivateNotes: true,
+      maxCallsPerDay: 50,
       host: '0.0.0.0',
       port: 5_000,
       allowedHosts: ['Crm.example.com', 'my-pc.tail1234.ts.net'],
@@ -285,6 +320,8 @@ describe('settings', () => {
     ['MCP_ALLOWED_HOSTS', 'crm.example.com:443'],
     ['MCP_ALLOWED_HOSTS', 'a.example,,b.example'],
     ['MCP_ALLOW_PRIVATE_NOTES', 'yes'],
+    ['MCP_MAX_CALLS_PER_DAY', 'unlimited'],
+    ['MCP_MAX_CALLS_PER_DAY', '-1'],
   ])('refuses %s=%s', (name, value) => {
     expect(() => readHttpConfig({ ...valid, [name]: value })).toThrow(name);
   });

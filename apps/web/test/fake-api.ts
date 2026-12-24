@@ -28,6 +28,7 @@ import {
   type Platform,
   type SyncReport,
   type UnifiedComment,
+  type UsageOverview,
 } from '@social-crm/core';
 import { vi } from 'vitest';
 
@@ -151,6 +152,15 @@ const MOCK_CAPABILITIES: Capabilities = {
   oauthEnabled: { meta: false, threads: false, x: false },
 };
 
+/** Nothing is used up. */
+export const makeUsage = (overrides: Partial<UsageOverview> = {}): UsageOverview => ({
+  monthEndsAt: '2026-02-01T00:00:00.000Z',
+  x: { accounts: [], capCents: 500, watched: 0, watchedLimit: 25, replyLinksAllowed: false },
+  manualBriefings: { limit: 1, left: 1 },
+  aiDrafts: { limit: 100, left: 100 },
+  ...overrides,
+});
+
 export function makeReport(accounts: Partial<SyncReport['accounts'][number]>[]): SyncReport {
   const results = accounts.map((account) => ({
     connectedAccountId: stableId('account', 'none'),
@@ -179,6 +189,7 @@ export function installFakeApi(data: {
   /** Newest first. */
   briefings?: AiBriefing[];
   capabilities?: Capabilities;
+  usage?: UsageOverview;
 }) {
   const comments = [...(data.comments ?? [])];
   let contacts = [...(data.contacts ?? [])];
@@ -399,6 +410,7 @@ export function installFakeApi(data: {
     if (url.pathname === '/api/config/capabilities') {
       return Response.json(data.capabilities ?? MOCK_CAPABILITIES);
     }
+    if (url.pathname === '/api/usage') return Response.json(data.usage ?? makeUsage());
     if (url.pathname === '/api/sync') {
       return Response.json(makeReport(data.accounts.map(({ id }) => ({ connectedAccountId: id }))));
     }

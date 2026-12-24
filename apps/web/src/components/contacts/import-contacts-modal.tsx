@@ -1,6 +1,6 @@
 import { MAX_LINKEDIN_CSV_BYTES, MAX_X_FOLLOWING } from '@social-crm/core';
 import { useState } from 'react';
-import { useAccounts, useImportLinkedIn, useImportXFollowing } from '../../lib/queries';
+import { useAccounts, useImportLinkedIn, useImportXFollowing, useUsage } from '../../lib/queries';
 import { Button, Drawer, FIELD, Pill } from '../ui';
 
 const DEFAULT_X_LIMIT = 50;
@@ -74,6 +74,7 @@ function LinkedInImport() {
 
 function XFollowingImport() {
   const accounts = useAccounts();
+  const usage = useUsage();
   const importing = useImportXFollowing();
   const [chosenId, setChosenId] = useState('');
   const [limit, setLimit] = useState(String(DEFAULT_X_LIMIT));
@@ -84,6 +85,10 @@ function XFollowingImport() {
   const connectedAccountId = chosenId || options[0]?.id;
   const isValidLimit =
     /^\d+$/.test(limit) && Number(limit) >= 1 && Number(limit) <= MAX_X_FOLLOWING;
+  const isUsedUp =
+    usage.data?.x.accounts.some(
+      (account) => account.connectedAccountId === connectedAccountId && account.followingImported,
+    ) ?? false;
   const { data: result } = importing;
 
   if (accounts.data && options.length === 0) {
@@ -99,13 +104,13 @@ function XFollowingImport() {
       className="space-y-4"
       onSubmit={(event) => {
         event.preventDefault();
-        if (!connectedAccountId || !isValidLimit || importing.isPending) return;
+        if (!connectedAccountId || !isValidLimit || isUsedUp || importing.isPending) return;
         importing.mutate({ connectedAccountId, limit: Number(limit), addToFeed });
       }}
     >
       <p className="text-sm text-muted">
-        X charges for every account it returns, also for those you already have. Each one counts
-        towards your read limits for X, and the import stops there.
+        X charges for every account it returns, also for those you already have. The import stops at
+        your spending limit for X. You can do this once a month for each X account.
       </p>
       <div>
         <label htmlFor="x-account" className="text-sm font-semibold">
@@ -152,6 +157,12 @@ function XFollowingImport() {
           <span className="block text-muted">Every sync then also pays for their new posts.</span>
         </span>
       </label>
+      {isUsedUp && !result && (
+        <p className="text-sm text-muted">
+          You have already imported from this account this month. You can again from{' '}
+          {usage.data?.monthEndsAt.slice(0, 10)}.
+        </p>
+      )}
       {importing.isError && (
         <p role="alert" className="text-sm text-danger">
           {importing.error.message}
@@ -160,7 +171,7 @@ function XFollowingImport() {
       <Button
         type="submit"
         variant="primary"
-        disabled={!connectedAccountId || !isValidLimit || importing.isPending}
+        disabled={!connectedAccountId || !isValidLimit || isUsedUp || importing.isPending}
       >
         {importing.isPending ? 'Importing…' : 'Import from X'}
       </Button>
@@ -170,7 +181,7 @@ function XFollowingImport() {
             {countOf(result.imported, 'contact', 'contacts')} imported, {result.skipped} skipped
             because you already have them.
             {result.budgetLimited &&
-              ' Your read limit for X left no room for more. Try again tomorrow, or raise the limit.'}
+              ' Your spending limit for X left no room for more.'}
           </p>
         )}
       </div>

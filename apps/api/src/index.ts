@@ -4,6 +4,7 @@ import {
   type AiProvider,
   type Repositories,
 } from '@social-crm/core';
+import { DEFAULT_QUOTAS, type Quotas } from './quotas.js';
 import { createAccountService, type AccountService } from './services/account.service.js';
 import {
   createBriefingService,
@@ -19,7 +20,7 @@ import {
   type OAuthService,
 } from './services/oauth.service.js';
 import { createSyncService, type SyncService } from './services/sync.service.js';
-import type { ReadLimits } from './services/x-budget.js';
+import { createUsageService, type UsageService } from './services/usage.service.js';
 
 export type {
   AccountService,
@@ -29,7 +30,9 @@ export type {
   FeedService,
   OAuthService,
   SyncService,
+  UsageService,
 };
+export { DEFAULT_QUOTAS, type Quotas };
 
 export interface Services {
   accounts: AccountService;
@@ -39,9 +42,9 @@ export interface Services {
   briefings: BriefingService;
   oauth: OAuthService;
   sync: SyncService;
+  usage: UsageService;
 }
 
-export const DEFAULT_X_READ_LIMITS: ReadLimits = { perSync: 100, perDay: 200 };
 export const DEFAULT_WATCHLIST_WINDOW_DAYS = 3;
 
 export const DEFAULT_BRIEFING_SCHEDULE: BriefingSchedule = {
@@ -55,7 +58,8 @@ export interface ServiceDependencies {
   adapters: AdapterRegistry;
   /** Present in live mode only. */
   live?: LiveOAuth;
-  xReadLimits?: ReadLimits;
+  /** Those left out keep their defaults. */
+  quotas?: Partial<Quotas>;
   /** How far back sync reads the posts of watched accounts. */
   watchlistWindowDays?: number;
   /** Writes briefings and drafts. The mock, if left out. */
@@ -82,11 +86,11 @@ export function createServices(deps: ServiceDependencies): Services {
     ai = new MockAiProvider(),
     aiConfigured = ai.name !== 'mock',
     briefingSchedule = DEFAULT_BRIEFING_SCHEDULE,
-    xReadLimits = DEFAULT_X_READ_LIMITS,
     watchlistWindowDays = DEFAULT_WATCHLIST_WINDOW_DAYS,
     now = () => new Date(),
     reportError = () => {},
   } = deps;
+  const quotas = { ...DEFAULT_QUOTAS, ...deps.quotas };
   const { accounts, posts, comments, contacts, briefings, outbox, oauthStates, usage } =
     repositories;
   return {
@@ -99,15 +103,20 @@ export function createServices(deps: ServiceDependencies): Services {
       contacts,
       outbox,
       adapters,
+      usage,
+      quotas,
+      now,
       reportError,
     }),
-    crm: createCrmService({ accounts, contacts, posts, usage, adapters, xReadLimits, now }),
+    crm: createCrmService({ accounts, contacts, posts, usage, adapters, quotas, now }),
     briefings: createBriefingService({
       accounts,
       posts,
       contacts,
       briefings,
       ai,
+      usage,
+      quotas,
       schedule: briefingSchedule,
       now,
     }),
@@ -126,10 +135,18 @@ export function createServices(deps: ServiceDependencies): Services {
     sync: createSyncService({
       repositories,
       adapters,
-      xReadLimits,
+      quotas,
       watchlistWindowDays,
       now,
       reportError,
+    }),
+    usage: createUsageService({
+      accounts,
+      contacts,
+      usage,
+      quotas,
+      timeZone: briefingSchedule.timeZone,
+      now,
     }),
   };
 }

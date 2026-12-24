@@ -17,6 +17,9 @@ const envSchema = z.object({
   MCP_ALLOW_PRIVATE_NOTES: optional
     .pipe(z.enum(['true', 'false']).default('false'))
     .transform((value) => value === 'true'),
+  MCP_MAX_CALLS_PER_DAY: optional
+    .transform((value) => Number(value ?? 1_000))
+    .pipe(z.int('must be a whole number').nonnegative()),
 });
 
 const httpEnvSchema = envSchema.extend({
@@ -43,6 +46,8 @@ const httpEnvSchema = envSchema.extend({
 export interface McpConfig {
   database: DatabaseTarget;
   allowPrivateNotes: boolean;
+  /** Tool calls and resources together, for all agents and each UTC day. */
+  maxCallsPerDay: number;
 }
 
 export interface McpHttpConfig extends McpConfig {
@@ -53,9 +58,11 @@ export interface McpHttpConfig extends McpConfig {
 }
 
 export function readStdioConfig(env: RawEnv): McpConfig {
+  const parsed = parseEnv(envSchema, env);
   return {
     database: readDatabaseConfig(env),
-    allowPrivateNotes: parseEnv(envSchema, env).MCP_ALLOW_PRIVATE_NOTES,
+    allowPrivateNotes: parsed.MCP_ALLOW_PRIVATE_NOTES,
+    maxCallsPerDay: parsed.MCP_MAX_CALLS_PER_DAY,
   };
 }
 

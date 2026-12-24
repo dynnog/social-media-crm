@@ -12,7 +12,7 @@ import {
 } from './fake-api';
 
 export const instagram = makeAccount('instagram', 'insta.main');
-const x = makeAccount('x', 'x.main');
+export const x = makeAccount('x', 'x.main');
 export const owned = makePost(instagram, 'ig_owned', 'owned', { unansweredCount: 1, commentCount: 1 });
 const watchedOnX = makePost(x, '777', 'watchlist', { authorHandle: 'maya', authorDisplayName: 'Maya' });
 export const watched = makePost(instagram, 'ig_watched', 'watchlist', { authorHandle: 'stranger' });

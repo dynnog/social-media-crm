@@ -17,12 +17,13 @@ import {
   type CursorPosition,
   type FeedFilter,
   type FeedPost,
+  type PlatformProfile,
   type Repositories,
   type StoredCredentials,
   type ThreadComment,
   type UnifiedComment,
   type UnifiedPost,
-  type UsageDay,
+  type UsagePeriod,
 } from '@social-crm/core';
 import {
   and,
@@ -51,16 +52,17 @@ import { alias, type PgColumn, type PgSelect } from 'drizzle-orm/pg-core';
 import type { CrmDatabase } from './client.js';
 import {
   aiBriefings,
-  apiUsageLedger,
   connectedAccounts,
   crmContactHandles,
   crmContacts,
   metricSnapshots,
   oauthStates,
+  platformProfileCache,
   replyOutbox,
   syncStates,
   unifiedComments,
   unifiedPosts,
+  usageLedger,
 } from './schema.js';
 
 /** In an upsert, Postgres leaves `xmax` at 0 only for rows it inserted. */
@@ -142,12 +144,26 @@ const containing = (text: string): string => `%${text.replace(/[\\%_]/g, '\\$&')
 
 const hasTag = (tag: string): SQL => sql`${tag} = any(${crmContacts.tags})`;
 
-const isDay = ({ userId, platform, day }: UsageDay) =>
-  and(
-    eq(apiUsageLedger.userId, userId),
-    eq(apiUsageLedger.platform, platform),
-    eq(apiUsageLedger.usageDate, day),
+const toUsageKey = ({ userId, meter, period, accountId = '' }: UsagePeriod) => ({
+  userId,
+  meter,
+  scope: accountId,
+  period,
+});
+const isUsage = (usage: UsagePeriod) => {
+  const { userId, meter, scope, period } = toUsageKey(usage);
+  return and(
+    eq(usageLedger.userId, userId),
+    eq(usageLedger.meter, meter),
+    eq(usageLedger.scope, scope),
+    eq(usageLedger.period, period),
   );
+};
+
+function toProfile(row: InferSelectModel<typeof platformProfileCache>): PlatformProfile {
+  const { platform: _platform, fetchedAt, ...profile } = row;
+  return { ...profile, fetchedAt: fetchedAt.toISOString() };
+}
 
 export function createRepositories(db: CrmDatabase): Repositories {
   const selectComments = () =>
@@ -677,6 +693,33 @@ export function createRepositories(db: CrmDatabase): Repositories {
           rows.flatMap(({ postId, comments }) => (postId ? [[postId, comments] as const] : [])),
         );
       },
+
+      async listOutdated({ accountId, publishedSince, countedBefore, limit }) {
+        const counted = db
+          .select({ id: metricSnapshots.id })
+          .from(metricSnapshots)
+          .where(
+            and(
+              eq(metricSnapshots.postId, unifiedPosts.id),
+              gte(metricSnapshots.capturedAt, new Date(countedBefore)),
+              isNotNull(metricSnapshots.comments),
+            ),
+          );
+        const rows = await db
+          .select()
+          .from(unifiedPosts)
+          .where(
+            and(
+              eq(unifiedPosts.connectedAccountId, accountId),
+              eq(unifiedPosts.feedSourceType, 'owned'),
+              gte(unifiedPosts.publishedAt, new Date(publishedSince)),
+              notExists(counted),
+            ),
+          )
+          .orderBy(desc(unifiedPosts.publishedAt), desc(unifiedPosts.id))
+          .limit(limit);
+        return rows.map(toPost);
+      },
     },
 
     comments: {
@@ -1100,42 +1143,97 @@ export function createRepositories(db: CrmDatabase): Repositories {
     },
 
     usage: {
-      async reserve(day, wanted, minimum, cap) {
-        await db
-          .insert(apiUsageLedger)
-          .values({ userId: day.userId, platform: day.platform, usageDate: day.day })
-          .onConflictDoNothing();
+      async reserve(usage, { size = 1, wanted, minimum, cap }) {
+        await db.insert(usageLedger).values(toUsageKey(usage)).onConflictDoNothing();
         return db.transaction(async (tx) => {
           // Locked, so that two reservations cannot both see the same remainder.
           const [row] = await tx
-            .select({ reads: apiUsageLedger.reads })
-            .from(apiUsageLedger)
-            .where(isDay(day))
+            .select({ used: usageLedger.used })
+            .from(usageLedger)
+            .where(isUsage(usage))
             .for('update');
-          const granted = Math.min(wanted, cap - (row?.reads ?? 0));
+          const granted = Math.min(wanted, Math.floor((cap - (row?.used ?? 0)) / size));
           if (granted < minimum || granted <= 0) return null;
           await tx
-            .update(apiUsageLedger)
-            .set({ reads: sql`${apiUsageLedger.reads} + ${granted}` })
-            .where(isDay(day));
+            .update(usageLedger)
+            .set({ used: sql`${usageLedger.used} + ${granted * size}` })
+            .where(isUsage(usage));
           return granted;
         });
       },
 
-      async release(day, reads) {
-        if (reads <= 0) return;
+      async release(usage, amount) {
+        if (amount <= 0) return;
         await db
-          .update(apiUsageLedger)
-          .set({ reads: sql`greatest(${apiUsageLedger.reads} - ${reads}, 0)` })
-          .where(isDay(day));
+          .update(usageLedger)
+          .set({ used: sql`greatest(${usageLedger.used} - ${amount}, 0)` })
+          .where(isUsage(usage));
       },
 
-      async get(day) {
+      async get(usage) {
         const [row] = await db
-          .select({ reads: apiUsageLedger.reads })
-          .from(apiUsageLedger)
-          .where(isDay(day));
-        return row?.reads ?? 0;
+          .select({ used: usageLedger.used })
+          .from(usageLedger)
+          .where(isUsage(usage));
+        return row?.used ?? 0;
+      },
+    },
+
+    profiles: {
+      async findByHandle(platform, handle) {
+        const [row] = await db
+          .select()
+          .from(platformProfileCache)
+          .where(
+            and(eq(platformProfileCache.platform, platform), eq(platformProfileCache.handle, handle)),
+          );
+        return row ? toProfile(row) : null;
+      },
+
+      async findByIds(platform, platformUserIds) {
+        if (platformUserIds.length === 0) return [];
+        const rows = await db
+          .select()
+          .from(platformProfileCache)
+          .where(
+            and(
+              eq(platformProfileCache.platform, platform),
+              inArray(platformProfileCache.platformUserId, [...platformUserIds]),
+            ),
+          );
+        return rows.map(toProfile);
+      },
+
+      async save(platform, profiles) {
+        // Neither a user nor a handle may be in there twice. The last one counts.
+        const byHandle = new Map(profiles.map((profile) => [profile.handle, profile]));
+        const unique = [
+          ...new Map([...byHandle.values()].map((profile) => [profile.platformUserId, profile])).values(),
+        ];
+        if (unique.length === 0) return;
+        await db.transaction(async (tx) => {
+          // Handles change hands, so a row can be in the way because of either.
+          await tx.delete(platformProfileCache).where(
+            and(
+              eq(platformProfileCache.platform, platform),
+              or(
+                inArray(platformProfileCache.platformUserId, unique.map((profile) => profile.platformUserId)),
+                inArray(platformProfileCache.handle, unique.map((profile) => profile.handle)),
+              ),
+            ),
+          );
+          await tx
+            .insert(platformProfileCache)
+            .values(
+              unique.map((profile) => ({
+                ...profile,
+                platform,
+                fetchedAt: new Date(profile.fetchedAt),
+              })),
+            )
+            // Someone else saved the same profile meanwhile, which is just as good.
+            .onConflictDoNothing();
+        });
       },
     },
 

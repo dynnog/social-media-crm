@@ -1,3 +1,4 @@
+import type { ProfileCache } from './adapter.js';
 import type { AiBriefing } from './ai/briefing.js';
 import type { CursorPosition } from './pagination.js';
 import type { OAuthProviderName } from './oauth/providers.js';
@@ -103,6 +104,17 @@ export interface PostRepository {
   saveMetrics(metrics: readonly MetricSnapshot[]): Promise<void>;
   /** From each post's newest snapshot. Posts without one are left out. */
   latestCommentCounts(postIds: readonly string[]): Promise<Map<string, number | null>>;
+  /**
+   * The account's own posts whose counts are due to be read again, newest first: published
+   * since `publishedSince`, and either last counted before `countedBefore` or with comments
+   * that have not been read yet.
+   */
+  listOutdated(query: {
+    accountId: string;
+    publishedSince: IsoTimestamp;
+    countedBefore: IsoTimestamp;
+    limit: number;
+  }): Promise<UnifiedPost[]>;
 }
 
 export interface CommentRepository {
@@ -280,22 +292,37 @@ export interface OAuthStateRepository {
   take(stateHash: string): Promise<PendingLogin | null>;
 }
 
-export interface UsageDay {
+/**
+ * What is limited for each day or month:
+ * - `x_spend`: micro-USD spent on X, by account and month
+ * - `x_following_import`: imports of whom an X account follows, by account and month
+ * - `manual_briefing`: briefings the user asked for, by day
+ * - `ai_draft`: drafts written by the AI, by month
+ */
+export type UsageMeter = 'x_spend' | 'x_following_import' | 'manual_briefing' | 'ai_draft';
+
+export interface UsagePeriod {
   userId: string;
-  platform: Platform;
-  /** UTC, as `YYYY-MM-DD`. */
-  day: string;
+  meter: UsageMeter;
+  /** `YYYY-MM-DD` or `YYYY-MM`. */
+  period: string;
+  /** For meters that count each connected account by itself. */
+  accountId?: string | undefined;
 }
 
-/** Counts billable reads, so a daily cap holds across restarts. */
+/** Counts what is limited, so that a limit holds across restarts and simultaneous requests. */
 export interface UsageRepository {
   /**
-   * Atomically adds up to `wanted` reads without passing `cap`. Returns how many, or
-   * `null` if fewer than `minimum` are left.
+   * Atomically adds up to `wanted` items of `size` each without passing `cap`. Returns how
+   * many, or `null` if fewer than `minimum` fit.
    */
-  reserve(day: UsageDay, wanted: number, minimum: number, cap: number): Promise<number | null>;
-  release(day: UsageDay, reads: number): Promise<void>;
-  get(day: UsageDay): Promise<number>;
+  reserve(
+    period: UsagePeriod,
+    items: { size?: number; wanted: number; minimum: number; cap: number },
+  ): Promise<number | null>;
+  /** Takes back an amount, which is a number of items times their size. */
+  release(period: UsagePeriod, amount: number): Promise<void>;
+  get(period: UsagePeriod): Promise<number>;
 }
 
 export interface SyncState {
@@ -329,4 +356,6 @@ export interface Repositories {
   oauthStates: OAuthStateRepository;
   usage: UsageRepository;
   syncStates: SyncStateRepository;
+  /** Public profiles, so it is the one repository that is shared by all users. */
+  profiles: ProfileCache;
 }

@@ -109,7 +109,11 @@ const only = <T>(value: T | undefined): T[] | undefined =>
 /** A thin HTTP layer: translate the request, call one service method, return its result. */
 export async function buildServer(options: ServerOptions): Promise<FastifyInstance> {
   const { services, userId } = options;
-  const app = Fastify({ logger: options.log ? createLoggerOptions(options.log) : false });
+  const app = Fastify({
+    logger: options.log ? createLoggerOptions(options.log) : false,
+    // `request.ip` has to be the address of the connection, never one claimed in a header.
+    trustProxy: false,
+  });
   const callbackHosts = new Set(options.callbackHosts);
   const localHosts = new Set(LOCAL_HOSTS);
   if (options.allowAndroidEmulator) localHosts.add(ANDROID_EMULATOR_HOST);
@@ -303,6 +307,8 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   );
 
   app.get('/api/config/capabilities', () => services.oauth.capabilities());
+
+  app.get('/api/usage', () => services.usage.getUsage({ userId }));
 
   app.post('/api/sync', (request) =>
     services.sync.sync({ ...parseInput(syncBodySchema, request.body ?? {}), userId }),

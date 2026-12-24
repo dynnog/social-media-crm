@@ -9,6 +9,8 @@ export * from './social-url.js';
 export * from './importers/linkedin-csv.js';
 export * from './ids.js';
 export * from './pagination.js';
+export * from './links.js';
+export * from './spending.js';
 export * from './adapter.js';
 export * from './repositories.js';
 export * from './redact.js';

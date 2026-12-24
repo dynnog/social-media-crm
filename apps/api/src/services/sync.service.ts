@@ -4,7 +4,7 @@ import {
   DomainError,
   NotFoundError,
   RateLimitError,
-  ReadBudgetExceededError,
+  SpendCapReachedError,
   SpendLimitError,
   syncInputSchema,
   type AccountSyncResult,
@@ -13,14 +13,15 @@ import {
   type FeedSourceType,
   type IsoTimestamp,
   type PostPage,
-  type ReadBudget,
   type Repositories,
+  type SpendBudget,
   type SyncInput,
   type SyncReport,
   type SyncStatus,
 } from '@social-crm/core';
+import type { Quotas } from '../quotas.js';
 import { parseInput } from './parse-input.js';
-import { createXBudget, type ReadLimits } from './x-budget.js';
+import { createXBudget } from './x-budget.js';
 
 const POSTS_PER_PAGE = 20;
 /** Bounds how far back one sync reaches when there are many new posts. */
@@ -29,6 +30,12 @@ const MAX_THREADS_PER_PAGE = 10;
 const COMMENTS_PER_PAGE = 50;
 const MAX_COMMENT_PAGES = 4;
 const DAY_MS = 86_400_000;
+/**
+ * Where every post that is read costs money, own posts are read once. After that, the counts
+ * of a few recent ones are looked at again now and then, because a changed count is how new
+ * comments are found. That is at most 10 posts a day.
+ */
+const REFRESH = { maxPosts: 5, afterMs: DAY_MS / 2, publishedWithinMs: 3 * DAY_MS };
 
 export interface SyncService {
   /**
@@ -42,24 +49,25 @@ export interface SyncService {
 export function createSyncService(deps: {
   repositories: Repositories;
   adapters: AdapterRegistry;
-  /** X bills per item read, so reading stops at these limits. */
-  xReadLimits: ReadLimits;
+  /** X bills for what is read, so reading stops at these limits. */
+  quotas: Pick<Quotas, 'xSpend' | 'xWatchlistAccounts'>;
   /** Older posts by watched accounts are not read. */
   watchlistWindowDays: number;
   now: () => Date;
   /** Receives unexpected errors, whose details are not shown to the user. */
   reportError: (error: unknown) => void;
 }): SyncService {
-  const { adapters, now } = deps;
+  const { adapters, now, quotas } = deps;
   const { accounts, posts, comments, contacts, syncStates, usage } = deps.repositories;
   const running = new Set<string>();
 
   async function syncAccount(
     account: ConnectedAccount,
     readsWatchlist: boolean,
-    budget: ReadBudget | undefined,
+    budget: SpendBudget | undefined,
   ): Promise<AccountSyncResult> {
     const adapter = adapters.get(account.platform);
+    const paysForPosts = adapter.fetchMetrics !== undefined;
     const newestPostIds = { ...(await syncStates.find(account.id))?.newestPostIds };
     let newPosts = 0;
     let newComments = 0;
@@ -68,7 +76,10 @@ export function createSyncService(deps: {
      * Reads the threads whose comment count changed. The count is only recorded once
      * its thread has been read, so an interrupted sync picks it up again next time.
      */
-    const readThreads = async (page: PostPage, source: FeedSourceType) => {
+    const readThreads = async (
+      page: Pick<PostPage, 'items' | 'metrics'>,
+      source: FeedSourceType,
+    ) => {
       const counts = new Map(page.metrics.map((metric) => [metric.postId, metric.comments]));
       const known = await posts.latestCommentCounts(page.items.map((post) => post.id));
       const changed = page.items.filter((post) => {
@@ -76,8 +87,10 @@ export function createSyncService(deps: {
         return source !== 'watchlist' && current !== 0 && (current === null || current !== known.get(post.id));
       });
       const unread = new Set<string | null>(changed.map((post) => post.id));
+      // Posts that are read only once have no next time for the rest.
+      const maxThreads = paysForPosts ? changed.length : MAX_THREADS_PER_PAGE;
       try {
-        for (const post of changed.slice(0, MAX_THREADS_PER_PAGE)) {
+        for (const post of changed.slice(0, maxThreads)) {
           let cursor: string | null = null;
           for (let page = 0; page < MAX_COMMENT_PAGES; page += 1) {
             const thread: Awaited<ReturnType<typeof adapter.fetchComments>> =
@@ -107,9 +120,10 @@ export function createSyncService(deps: {
     ) => {
       const { handle: watchedHandle, since } = watched;
       const key = watchedHandle ? `${source}:${watchedHandle}` : source;
-      // Own posts are always read again, to update their counts and find new comments.
-      const sinceId = source === 'owned' ? undefined : newestPostIds[key];
-      const maxPages = source === 'mention' ? MAX_PAGES : 1;
+      // Where that is free, own posts are read again, for new counts and comments.
+      const sinceId = source === 'owned' && !paysForPosts ? undefined : newestPostIds[key];
+      const isCatchingUp = source === 'owned' && sinceId !== undefined;
+      const maxPages = source === 'mention' || isCatchingUp ? MAX_PAGES : 1;
       let newest: string | undefined;
       let cursor: string | null = null;
       for (let index = 0; index < maxPages; index += 1) {
@@ -132,17 +146,39 @@ export function createSyncService(deps: {
       if (newest) newestPostIds[key] = newest;
     };
 
+    /** In place of reading own posts again, where that costs money. See `REFRESH`. */
+    const refreshOwnPosts = async () => {
+      if (!adapter.fetchMetrics) return;
+      const before = (ms: number) => new Date(now().getTime() - ms).toISOString();
+      const outdated = await posts.listOutdated({
+        accountId: account.id,
+        publishedSince: before(REFRESH.publishedWithinMs),
+        countedBefore: before(REFRESH.afterMs),
+        limit: REFRESH.maxPosts,
+      });
+      if (outdated.length === 0) return;
+      const metrics = await adapter.fetchMetrics(account, outdated, { budget });
+      const counted = new Set(metrics.map((metric) => metric.postId));
+      await readThreads({ items: outdated.filter(({ id }) => counted.has(id)), metrics }, 'owned');
+    };
+
     let status: SyncStatus = 'ok';
     let message: string | null = null;
     let errorCode: string | null = null;
     try {
-      // The most valuable first, in case the read limit is reached.
+      // The most valuable first, in case the spending limit is reached.
       await readPosts('owned');
+      await refreshOwnPosts();
       await readPosts('mention');
       if (readsWatchlist) {
         const since = new Date(now().getTime() - deps.watchlistWindowDays * DAY_MS).toISOString();
-        for (const handle of await contacts.listWatchedHandles(account.userId, account.platform)) {
+        const watched = await contacts.listWatchedHandles(account.userId, account.platform);
+        const limit = account.platform === 'x' ? quotas.xWatchlistAccounts : watched.length;
+        for (const handle of watched.slice(0, limit)) {
           await readPosts('watchlist', { handle, since });
+        }
+        if (watched.length > limit) {
+          message = `You watch ${watched.length} X accounts, but only the first ${limit} by handle are read, because X charges for each. Take some out of your feed to choose which.`;
         }
       }
     } catch (error) {
@@ -172,7 +208,6 @@ export function createSyncService(deps: {
       if (running.has(userId)) throw new ConflictError('A sync is already running');
       running.add(userId);
       try {
-        const xBudget = createXBudget({ usage, limits: deps.xReadLimits, now, userId });
         const results: AccountSyncResult[] = [];
         for (const account of selected) {
           if (account.status !== 'active') {
@@ -189,7 +224,10 @@ export function createSyncService(deps: {
           const watcher = all.find(
             (other) => other.platform === account.platform && other.status === 'active',
           );
-          const budget = account.platform === 'x' ? xBudget : undefined;
+          const budget =
+            account.platform === 'x'
+              ? createXBudget({ usage, account, limits: quotas.xSpend, now })
+              : undefined;
           results.push(await syncAccount(account, watcher?.id === account.id, budget));
         }
         const total = (key: 'newPosts' | 'newComments') =>
@@ -208,7 +246,7 @@ export function createSyncService(deps: {
 }
 
 function statusOf(error: unknown): SyncStatus {
-  if (error instanceof ReadBudgetExceededError || error instanceof SpendLimitError) {
+  if (error instanceof SpendCapReachedError || error instanceof SpendLimitError) {
     return 'budget_limited';
   }
   if (error instanceof RateLimitError) return 'rate_limited';

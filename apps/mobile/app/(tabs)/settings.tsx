@@ -1,4 +1,6 @@
 import {
+  describeSpending,
+  describeWatchlistLimit,
   PLATFORM_LABELS,
   type AccountOverview,
   type SyncReport,
@@ -9,7 +11,7 @@ import { ScrollView, Switch, View } from 'react-native';
 import { Badge, Button, Card, Field, Notice, Row, styles, Txt } from '../../src/components/ui';
 import { returnTracker } from '../../src/lib/interaction-return';
 import { requestNotificationPermission } from '../../src/lib/notifications';
-import { useAccounts, useConnection, useSync } from '../../src/lib/queries';
+import { useAccounts, useConnection, useSync, useUsage } from '../../src/lib/queries';
 import {
   DEFAULT_BASE_URL,
   normalizeBaseUrl,
@@ -122,12 +124,14 @@ function describeSync(report: SyncReport): string {
 
 function SyncSettings() {
   const accounts = useAccounts();
+  const usage = useUsage().data;
   const sync = useSync();
   const nameOf = (id: string) => {
     const account = accounts.data?.find((other: AccountOverview) => other.id === id);
     return account && `@${account.handle} on ${PLATFORM_LABELS[account.platform]}`;
   };
   const problems = (sync.data?.accounts ?? []).filter((result) => result.message !== null);
+  const watchlistNotice = usage ? describeWatchlistLimit(usage) : null;
   const expired = (accounts.data ?? []).filter((account) => account.status !== 'active');
   return (
     <Card>
@@ -137,6 +141,12 @@ function SyncSettings() {
       <Txt tone="muted">
         Reads new posts and comments from your accounts. In live mode, X charges for what it reads.
       </Txt>
+      {usage?.x.accounts.map(({ connectedAccountId: id }) => (
+        <Txt key={id} size="small" tone="muted">
+          {[nameOf(id), describeSpending(usage, id)].filter(Boolean).join(': ')}
+        </Txt>
+      ))}
+      {watchlistNotice && <Txt tone="danger">{watchlistNotice}</Txt>}
       {sync.data && <Txt accessibilityLiveRegion="polite">{describeSync(sync.data)}</Txt>}
       {(sync.isError || problems.length > 0) && (
         <Notice>

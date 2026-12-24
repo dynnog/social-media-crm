@@ -1,5 +1,6 @@
 import {
   countCharacters,
+  describeDraftsLeft,
   MAX_SOURCE_CHARACTERS,
   POST_LIMITS,
   REPURPOSE_TARGETS,
@@ -11,7 +12,7 @@ import {
 } from '@social-crm/core';
 import { useState } from 'react';
 import { PLATFORM_LABELS } from '../../lib/labels';
-import { useOwnPosts, useRepurpose } from '../../lib/queries';
+import { useOwnPosts, useRepurpose, useUsage } from '../../lib/queries';
 import { PlatformIcon } from '../platform-icon';
 import { Button, FIELD, Pill } from '../ui';
 
@@ -90,13 +91,15 @@ export function RepurposeStudio({ postId }: { postId: string | null }) {
   const [callToAction, setCallToAction] = useState('');
   const ownPosts = useOwnPosts();
   const repurpose = useRepurpose();
+  const draftQuota = useUsage().data?.aiDrafts;
 
   const posts = ownPosts.data?.items ?? [];
   const isTooLong = content.trim().length > MAX_SOURCE_CHARACTERS;
   const hasSource = usesPost
     ? selectedPostId !== ''
     : title.trim() !== '' && content.trim() !== '' && !isTooLong;
-  const canGenerate = hasSource && targets.length > 0 && !repurpose.isPending;
+  const isOverQuota = draftQuota !== undefined && targets.length > draftQuota.left;
+  const canGenerate = hasSource && targets.length > 0 && !isOverQuota && !repurpose.isPending;
 
   const generate = () => {
     if (!canGenerate) return;
@@ -295,6 +298,11 @@ export function RepurposeStudio({ postId }: { postId: string | null }) {
             {repurpose.isPending
               ? 'Writing. This can take a minute or two.'
               : 'Drafts are never posted for you.'}
+            {draftQuota && (
+              <span className={`block ${isOverQuota || draftQuota.left === 0 ? 'text-danger' : ''}`}>
+                {describeDraftsLeft(draftQuota)}
+              </span>
+            )}
           </p>
           <Button type="submit" variant="primary" disabled={!canGenerate}>
             {repurpose.isPending ? 'Writing…' : 'Generate drafts'}

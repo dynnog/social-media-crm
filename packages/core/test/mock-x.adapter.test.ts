@@ -152,14 +152,14 @@ it('has people to follow, and counts them against the budget', async () => {
   expect(all.accounts[0]).toMatchObject({ handle: 'mayamakes', displayName: 'Maya Okafor' });
   expect(await adapter.fetchFollowing(main, { limit: 50 })).toEqual(all);
 
-  let left = 2;
+  let left = 25_000;
   const budget = {
-    reserve: async (wanted: number) => {
-      const granted = Math.min(wanted, left);
-      left -= granted;
+    reserve: async (itemCost: number, wanted: number) => {
+      const granted = Math.min(wanted, Math.floor(left / itemCost));
+      left -= granted * itemCost;
       return granted || null;
     },
-    release: async (unused: number) => void (left += unused),
+    release: async (micros: number) => void (left += micros),
   };
   const some = await adapter.fetchFollowing(main, { limit: 50, budget });
   expect(some).toEqual({ accounts: all.accounts.slice(0, 2), budgetLimited: true });
@@ -167,4 +167,5 @@ it('has people to follow, and counts them against the budget', async () => {
     accounts: [],
     budgetLimited: true,
   });
+  expect(left).toBe(5_000);
 });

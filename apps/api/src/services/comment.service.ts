@@ -4,11 +4,13 @@ import {
   ConflictError,
   decodeCursor,
   DomainError,
+  findLink,
   listCommentsInputSchema,
   listUnansweredInputSchema,
   manualReplyUrl,
   NotFoundError,
   replyInputSchema,
+  ReplyLinkBlockedError,
   ReplyOutcomeUnknownError,
   toPage,
   UNKNOWN_HANDLE,
@@ -27,8 +29,11 @@ import {
   type ThreadComment,
   type UnifiedComment,
   type UnifiedPost,
+  type UsageRepository,
 } from '@social-crm/core';
+import type { Quotas } from '../quotas.js';
 import { parseInput } from './parse-input.js';
+import { createXBudget } from './x-budget.js';
 
 export interface CommentService {
   /**
@@ -47,7 +52,8 @@ export interface CommentService {
    * Publishes a reply from the chosen account and stores it. Rejects before
    * contacting the platform with `PlatformMismatchError` if the account is on
    * another platform, or `ReplyNotSupportedError` (which carries the post's
-   * `externalUrl`) if the post can only be answered on the platform itself.
+   * `externalUrl`) if the post can only be answered on the platform itself, or
+   * `ReplyLinkBlockedError` if it is an X reply with a link and those are turned off.
    *
    * Calling again with the same `idempotencyKey` never publishes twice. If the
    * reply is already out, it returns that reply, first storing it if that failed
@@ -67,9 +73,12 @@ export function createCommentService(deps: {
   contacts: ContactRepository;
   outbox: ReplyOutboxRepository;
   adapters: AdapterRegistry;
+  usage: UsageRepository;
+  quotas: Pick<Quotas, 'xSpend' | 'xReplyLinks'>;
+  now: () => Date;
   reportError: (error: unknown) => void;
 }): CommentService {
-  const { outbox } = deps;
+  const { outbox, quotas } = deps;
   /**
    * Published replies that the outbox could not record. If the database fails at
    * that moment, a retry still finds the reply here.
@@ -192,6 +201,8 @@ export function createCommentService(deps: {
         throw new NotFoundError('comment', parentCommentId);
       }
       assertCanReply(account, post);
+      const link = post.platform === 'x' && !quotas.xReplyLinks ? findLink(body) : null;
+      if (link !== null) throw new ReplyLinkBlockedError(link);
 
       const adapter = deps.adapters.get(post.platform);
 
@@ -201,7 +212,18 @@ export function createCommentService(deps: {
       if (!attemptId) throw new ReplyOutcomeUnknownError(post);
       let reply: UnifiedComment;
       try {
-        reply = await adapter.postReply(account, { post, parentComment, body });
+        // Only the limit for the month matters here, because one reply is no runaway sync.
+        const { perMonth } = quotas.xSpend;
+        const budget =
+          post.platform === 'x'
+            ? createXBudget({
+                usage: deps.usage,
+                account,
+                limits: { perMonth, perSync: perMonth },
+                now: deps.now,
+              })
+            : undefined;
+        reply = await adapter.postReply(account, { post, parentComment, body, budget });
       } catch (error) {
         const isDefinite =
           error instanceof DomainError && !(error instanceof ReplyOutcomeUnknownError);

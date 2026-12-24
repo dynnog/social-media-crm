@@ -6,7 +6,10 @@ import {
   VaultError,
   type OAuthClientConfig,
   type OAuthProvider,
+  type NewContact,
   type Repositories,
+  usageOverviewSchema,
+  X_COSTS,
 } from '@social-crm/core';
 import {
   createRepositories,
@@ -24,13 +27,14 @@ import {
   type SeenRequest,
 } from '../../../packages/core/test/support/fake-http.js';
 import { readConfig } from '../src/config.js';
-import { DEFAULT_BRIEFING_SCHEDULE } from '../src/index.js';
+import { DEFAULT_BRIEFING_SCHEDULE, DEFAULT_QUOTAS, type Quotas } from '../src/index.js';
 import { createRuntime } from '../src/runtime.js';
 import { buildServer } from '../src/server.js';
 import { createCredentialStore } from '../src/services/credential-store.js';
-import type { ReadLimits } from '../src/services/x-budget.js';
 
 const WEB = 'http://localhost:3000';
+const usd = (dollars: number) => Math.round(dollars * 1_000_000);
+const HOUR_MS = 3_600_000;
 const vault = createTokenVault('ab'.repeat(32));
 const client = (name: string): OAuthClientConfig => ({
   clientId: `${name}-id`,
@@ -49,7 +53,7 @@ let app: FastifyInstance;
 
 async function startApp(
   options: {
-    limits?: ReadLimits;
+    quotas?: Partial<Quotas>;
     oauth?: Record<string, OAuthClientConfig>;
     allowedOrigins?: string[];
   } = {},
@@ -63,7 +67,8 @@ async function startApp(
         vault,
         oauth: options.oauth ?? { meta: client('meta'), threads: client('threads'), x: client('x') },
       },
-      xReadLimits: options.limits ?? { perSync: 1_000, perDay: 1_000 },
+      quotas: { ...DEFAULT_QUOTAS, xSpend: { perSync: usd(1_000), perMonth: usd(1_000) }, ...options.quotas },
+      xProfileCacheDays: 7,
       watchlistWindowDays: 3,
       ai: { provider: 'mock', isConfigured: false },
       briefingSchedule: DEFAULT_BRIEFING_SCHEDULE,
@@ -92,6 +97,8 @@ afterAll(() => connection.close());
 beforeEach(async () => {
   // Everything else belongs to a user and is deleted along with them.
   await connection.db.delete(schema.users);
+  // Shared by all users, so it stays when they go.
+  await connection.db.delete(schema.platformProfileCache);
   await ensureLocalUser(connection.db);
   repositories = createRepositories(connection.db);
   now = new Date('2026-06-01T12:00:00.000Z');
@@ -284,20 +291,22 @@ function xWithPosts(count: number, replies = 0) {
       const end = start + size;
       return {
         data: all.slice(start, end).map((id) => post(id, author)),
-        ...(all.length > start && author === fan.id && { includes: { users: [fan] } }),
         meta: end < all.length ? { next_token: String(end) } : {},
       };
     };
     if (path.endsWith('/1000/tweets')) return { body: page(100, '1000') };
     if (path.endsWith('/1000/mentions')) return { body: page(500, fan.id) };
     if (path.endsWith('/search/recent')) {
-      return {
-        body: {
-          data: Array.from({ length: replies }, (_, index) => post(9_000 + index, fan.id)),
-          includes: { users: [fan] },
-        },
-      };
+      const thread = Array.from({ length: replies }, (_, index) => post(9_000 + index, fan.id));
+      return { body: { data: thread } };
     }
+    if (path.endsWith('/2/users')) return { body: { data: [fan] } };
+    if (path.endsWith('/2/tweets')) {
+      const ids = String(params['ids']).split(',');
+      return { body: { data: ids.map((id) => post(Number(id), '1000')) } };
+    }
+    if (path.endsWith('/by/username/fan')) return { body: { data: fan } };
+    if (path.endsWith('/2000/tweets')) return { body: page(900, fan.id) };
     return { status: 404 };
   };
 }
@@ -307,7 +316,14 @@ const sync = async (body: object = {}) => {
   expect(response.statusCode).toBe(200);
   return response.json<Record<string, unknown> & { accounts: Record<string, unknown>[] }>();
 };
-const day = () => ({ userId: SEED_USER_ID, platform: 'x' as const, day: now.toISOString().slice(0, 10) });
+const spent = () =>
+  repositories.usage.get({
+    userId: SEED_USER_ID,
+    meter: 'x_spend',
+    accountId: stableId('account', 'x', '1000'),
+    period: now.toISOString().slice(0, 7),
+  });
+const paths = () => requests.map(({ path }) => path.split('/2/')[1]);
 const feedSize = async () =>
   (await app.inject('/api/feed?limit=100')).json<{ items: unknown[] }>().items.length;
 
@@ -334,18 +350,17 @@ describe('POST /api/sync', () => {
     expect(await sync()).toMatchObject({ newPosts: 0, newComments: 0 });
     // Unchanged reply counts mean the threads are not read, or paid for, again.
     expect(requests.map(({ path }) => path.split('/').at(-1))).toEqual(['tweets', 'mentions']);
-    expect(requests[1]?.params['since_id']).toBe('505');
+    expect(requests.map(({ params }) => params['since_id'])).toEqual(['105', '505']);
   });
 
   it('stops at the limit per sync, keeping what was read', async () => {
     await app.close();
-    await startApp({ limits: { perSync: 30, perDay: 1_000 } });
+    await startApp({ quotas: { xSpend: { perSync: usd(0.25), perMonth: usd(1_000) } } });
     await connectX();
     answer = xWithPosts(50);
     const report = await sync();
     expect(report).toMatchObject({ budgetLimited: true, accounts: [{ status: 'budget_limited' }] });
-    const reads = await repositories.usage.get(day());
-    expect(reads).toBeLessThanOrEqual(30);
+    expect(await spent()).toBeLessThanOrEqual(usd(0.25));
     expect(await feedSize()).toBe(report['newPosts']);
     expect(report['newPosts']).toBeGreaterThan(20);
     expect((await app.inject('/api/accounts')).json()).toMatchObject({
@@ -353,33 +368,47 @@ describe('POST /api/sync', () => {
     });
   });
 
-  it('stops at the limit per day, across syncs and restarts, until the next day', async () => {
-    const limits = { perSync: 1_000, perDay: 40 };
+  it('never passes the limit for the month, across syncs and restarts, until the next month', async () => {
+    const quotas = { xSpend: { perSync: usd(1_000), perMonth: usd(0.25) } };
     await app.close();
-    await startApp({ limits });
+    await startApp({ quotas });
     await connectX();
     answer = xWithPosts(50);
-    expect(await sync()).toMatchObject({ budgetLimited: true });
-    expect(await repositories.usage.get(day())).toBeLessThanOrEqual(40);
+    for (let round = 0; round < 5; round += 1) {
+      expect(await sync()).toMatchObject({ budgetLimited: true });
+      expect(await spent()).toBeLessThanOrEqual(usd(0.25));
+      await app.close();
+      await startApp({ quotas });
+      // The login has to be renewed on later days.
+      now = new Date(now.getTime() + 24 * HOUR_MS);
+      answer = (request) =>
+        request.path.endsWith('/oauth2/token') ? xLogin(request) : xWithPosts(50)(request);
+    }
+    const inJune = await spent();
+    expect(inJune).toBeGreaterThan(usd(0.2));
 
+    now = new Date('2026-07-01T00:00:00.000Z');
+    expect(await spent()).toBe(0);
+    await sync();
+    expect(await spent()).toBeGreaterThan(0);
+  });
+
+  it('with five cents left, reads what fits and stops without an error', async () => {
     await app.close();
-    await startApp({ limits });
-    // A little may be left over, but never enough to pass the cap.
-    expect(await sync()).toMatchObject({ budgetLimited: true });
-    expect(await repositories.usage.get(day())).toBeLessThanOrEqual(40);
-    requests.length = 0;
-    await sync();
-    expect(requests.filter(({ path }) => path.includes('/users/1000/'))).toHaveLength(0);
-
-    now = new Date('2026-06-02T00:00:00.000Z');
-    answer = (request) => (request.path.endsWith('/oauth2/token') ? xLogin(request) : xWithPosts(50)(request));
-    await sync();
-    expect(await repositories.usage.get(day())).toBeGreaterThan(0);
+    await startApp({ quotas: { xSpend: { perSync: usd(1), perMonth: usd(0.05) } } });
+    await connectX();
+    answer = xWithPosts(3);
+    expect(await sync()).toMatchObject({ newPosts: 3, budgetLimited: true });
+    // There is room for ten posts. Three came, and what is left is too little for mentions.
+    expect(paths()).toEqual(['users/1000/tweets']);
+    expect(requests[0]?.params['max_results']).toBe('10');
+    expect(await spent()).toBe(3 * X_COSTS.post);
+    expect(await feedSize()).toBe(3);
   });
 
   it('comes back for mentions that an interrupted sync did not reach', async () => {
     await app.close();
-    await startApp({ limits: { perSync: 45, perDay: 10_000 } });
+    await startApp({ quotas: { xSpend: { perSync: usd(0.25), perMonth: usd(1_000) } } });
     await connectX();
     answer = xWithPosts(30);
     expect(await sync()).toMatchObject({ budgetLimited: true });
@@ -458,7 +487,7 @@ describe('importing from X', () => {
 
   it('reads the official endpoint within the limits', async () => {
     await app.close();
-    await startApp({ limits: { perSync: 100, perDay: 3 } });
+    await startApp({ quotas: { xSpend: { perSync: usd(1), perMonth: usd(0.03) } } });
     const id = await connectX();
     answer = ({ params }) => ({ body: { data: people.slice(0, Number(params['max_results'])) } });
     expect((await importFollowing(id)).json()).toEqual({
@@ -467,9 +496,9 @@ describe('importing from X', () => {
       budgetLimited: true,
     });
     expect(requests.map(({ path }) => path)).toEqual(['api.x.com/2/users/1000/following']);
-    expect(await repositories.usage.get(day())).toBe(3);
-    // Nothing is left for today, so X is not even asked.
-    expect((await importFollowing(id)).json()).toMatchObject({ imported: 0, budgetLimited: true });
+    expect(await spent()).toBe(3 * X_COSTS.user);
+    // Once a month, so X is not even asked.
+    expect((await importFollowing(id)).json()).toMatchObject({ error: { code: 'QUOTA_EXCEEDED' } });
     expect(requests).toHaveLength(1);
   });
 
@@ -479,36 +508,183 @@ describe('importing from X', () => {
     const response = await importFollowing(id);
     expect(response.statusCode).toBe(502);
     expect(response.json<{ error: { message: string } }>().error.message).toMatch(/^Reconnect this X/);
-    expect(await repositories.usage.get(day())).toBe(0);
+    expect(await spent()).toBe(0);
+    // It can be done again after reconnecting.
+    answer = () => ({ body: { data: people } });
+    expect((await importFollowing(id)).json()).toMatchObject({ imported: 5 });
   });
 });
 
-it('asks X only for recent posts by watched accounts', async () => {
-  await connectX();
-  await repositories.contacts.create({
+const watch = (handle: string, fields: Partial<NewContact> = {}) =>
+  repositories.contacts.create({
     userId: SEED_USER_ID,
-    displayName: 'Fan',
+    displayName: handle,
     notes: '',
     tags: ['watchlist'],
-    handles: [{ platform: 'x', handle: 'fan' }],
+    handles: [{ platform: 'x', handle }],
     pipelineTrack: null,
     pipelineStage: null,
     nextFollowUpAt: null,
     nextFollowUpNote: null,
+    ...fields,
   });
-  answer = ({ path }) =>
-    path.includes('/by/username/')
-      ? { body: { data: { id: '2000', username: 'fan', name: 'Fan' } } }
-      : { body: {} };
-  await sync();
-  const starts = requests.map(({ path, params }) => [path.split('/2/')[1], params['start_time']]);
-  expect(starts).toEqual([
-    ['users/1000/tweets', undefined],
-    ['users/1000/mentions', undefined],
-    ['users/by/username/fan', undefined],
-    // Three days before the 1st of June, 12:00.
-    ['users/2000/tweets', '2026-05-29T12:00:00Z'],
-  ]);
+
+describe('watched X accounts', () => {
+  it('are read for recent posts only, and looked up once, even after a restart', async () => {
+    await connectX();
+    await watch('fan');
+    answer = xWithPosts(0);
+    await sync();
+    const starts = requests.map(({ path, params }) => [path.split('/2/')[1], params['start_time']]);
+    expect(starts).toEqual([
+      ['users/1000/tweets', undefined],
+      ['users/1000/mentions', undefined],
+      ['users/by/username/fan', undefined],
+      // Three days before the 1st of June, 12:00.
+      ['users/2000/tweets', '2026-05-29T12:00:00Z'],
+    ]);
+    expect(await spent()).toBe(X_COSTS.user);
+
+    // Makes a new adapter on the same database.
+    await app.close();
+    await startApp();
+    await sync();
+    expect(paths()).toEqual(['users/1000/tweets', 'users/1000/mentions', 'users/2000/tweets']);
+    expect(await spent()).toBe(X_COSTS.user);
+  });
+
+  it('are read up to the limit, and the user is told about the rest', async () => {
+    const id = await connectX();
+    const handles = Array.from({ length: 27 }, (_, index) => `person_${index + 10}`);
+    for (const handle of handles) await watch(handle);
+    answer = (request) => {
+      const [, handle] = /by\/username\/(\w+)$/.exec(request.path) ?? [];
+      if (handle) return { body: { data: { id: `7${handle.slice(-2)}`, username: handle, name: handle } } };
+      return /\/7\d\d\/tweets$/.test(request.path) ? { body: {} } : xWithPosts(0)(request);
+    };
+    expect(await sync()).toMatchObject({
+      budgetLimited: false,
+      accounts: [{ connectedAccountId: id, status: 'ok', message: expect.stringMatching(/27 .*25/) as string }],
+    });
+    const read = paths().flatMap((path) => /^users\/by\/username\/(.*)$/.exec(path ?? '')?.[1] ?? []);
+    expect(read).toEqual(handles.slice(0, 25));
+    const { x } = usageOverviewSchema.parse((await app.inject('/api/usage')).json());
+    expect(x).toMatchObject({ watched: 27, watchedLimit: 25 });
+
+    // Those on other platforms do not count.
+    await repositories.contacts.delete(SEED_USER_ID, (await watch('zoe')).id);
+    for (const handle of handles.slice(0, 2)) {
+      const contact = await repositories.contacts.findByHandle(SEED_USER_ID, { platform: 'x', handle });
+      await repositories.contacts.delete(SEED_USER_ID, contact?.id ?? '');
+    }
+    await watch('elsewhere', { handles: [{ platform: 'instagram', handle: 'elsewhere' }] });
+    expect(await sync()).toMatchObject({ accounts: [{ status: 'ok', message: null }] });
+  });
+});
+
+describe('what reading X costs', () => {
+  const later = (hours: number) => {
+    now = new Date(now.getTime() + hours * HOUR_MS);
+    const read = answer;
+    answer = (request) => (request.path.endsWith('/oauth2/token') ? xLogin(request) : read(request));
+  };
+  /** What one sync asks for and spends, without logging in again. */
+  const cost = async () => {
+    const before = await spent();
+    requests.length = 0;
+    await sync();
+    return {
+      paths: paths().filter((path) => !path?.startsWith('oauth2')),
+      spent: (await spent()) - before,
+    };
+  };
+
+  it('is nothing for a quiet account, whose posts are never read twice', async () => {
+    await connectX();
+    answer = xWithPosts(5);
+    expect(await cost()).toEqual({
+      paths: ['users/1000/tweets', 'users/1000/mentions', 'users'],
+      spent: 10 * X_COSTS.post + X_COSTS.user,
+    });
+    for (let round = 0; round < 3; round += 1) {
+      expect(await cost()).toEqual({ paths: ['users/1000/tweets', 'users/1000/mentions'], spent: 0 });
+      expect(requests[0]?.params['since_id']).toBe('105');
+    }
+    // A week later they are too old to look at again.
+    later(7 * 24);
+    expect(await cost()).toEqual({ paths: ['users/1000/tweets', 'users/1000/mentions'], spent: 0 });
+  });
+
+  it('finds new comments on recent posts by a few counts, twice a day at most', async () => {
+    await connectX();
+    answer = xWithPosts(8);
+    await sync();
+    later(11);
+    expect((await cost()).spent).toBe(0);
+
+    // Meanwhile, two comments on every post.
+    answer = xWithPosts(8, 2);
+    later(1.1);
+    const { paths: asked, spent: price } = await cost();
+    expect(asked.filter((path) => path === 'tweets')).toHaveLength(1);
+    const counted = requests.find(({ path }) => path.endsWith('/2/tweets'))?.params['ids'];
+    expect(String(counted).split(',')).toHaveLength(5);
+    // Five counts, then two comments on each. Their author is known from the mentions.
+    expect(asked.filter((path) => path === 'tweets/search/recent')).toHaveLength(5);
+    expect(price).toBe((5 + 10) * X_COSTS.post);
+    const page = (await app.inject('/api/feed?needsReply=true')).json<{ needsReplyCount: number }>();
+    expect(page.needsReplyCount).toBe(5);
+
+    // The other three follow with the next sync, and then there is nothing to do.
+    expect((await cost()).spent).toBe((3 + 6) * X_COSTS.post);
+    expect((await cost()).spent).toBe(0);
+  });
+
+  it('tries threads again that a refresh could not read', async () => {
+    await connectX();
+    answer = xWithPosts(1);
+    await sync();
+    later(13);
+    const busy = xWithPosts(1, 2);
+    answer = (request) =>
+      request.path.endsWith('/oauth2/token')
+        ? xLogin(request)
+        : request.path.endsWith('/search/recent')
+          ? { status: 429 }
+          : busy(request);
+    expect(await sync()).toMatchObject({ newComments: 0, accounts: [{ status: 'rate_limited' }] });
+    answer = busy;
+    expect(await sync()).toMatchObject({ newComments: 2, accounts: [{ status: 'ok' }] });
+  });
+
+  it('catches up on own posts since the last sync, further than one page', async () => {
+    await connectX();
+    answer = xWithPosts(1);
+    await sync();
+    answer = xWithPosts(46);
+    const report = await sync();
+    // 45 new posts and as many mentions.
+    expect(report['newPosts']).toBe(90);
+  });
+
+  it('counts for each account by itself, and is shown to the user', async () => {
+    const id = await connectX();
+    answer = xWithPosts(5);
+    await sync();
+    const overview = usageOverviewSchema.parse((await app.inject('/api/usage')).json());
+    expect(overview).toEqual({
+      monthEndsAt: '2026-07-01T00:00:00.000Z',
+      x: {
+        accounts: [{ connectedAccountId: id, spentCents: 6, followingImported: false }],
+        capCents: 100_000,
+        watched: 0,
+        watchedLimit: 25,
+        replyLinksAllowed: false,
+      },
+      manualBriefings: { limit: 1, left: 1 },
+      aiDrafts: { limit: 100, left: 100 },
+    });
+  });
 });
 
 describe('token renewal', () => {
@@ -657,6 +833,79 @@ it('replies through the live adapter, and refuses to repeat an unclear one', asy
   expect((await send('has space')).statusCode).toBe(400);
 });
 
+describe('replies on X', () => {
+  const setUp = async (quotas: Partial<Quotas> = {}) => {
+    await app.close();
+    await startApp({ quotas });
+    const connectedAccountId = await connectX();
+    answer = xWithPosts(1);
+    await sync();
+    const { items } = (await app.inject('/api/feed?feedSourceType=owned')).json<{ items: { id: string }[] }>();
+    requests.length = 0;
+    answer = () => ({ status: 201, body: { data: { id: String(Math.random()) } } });
+    const before = await spent();
+    return {
+      send: (body: string, key: string = crypto.randomUUID()) =>
+        app.inject({
+          method: 'POST',
+          url: `/api/posts/${items[0]?.id}/replies`,
+          headers: { 'idempotency-key': key },
+          payload: { connectedAccountId, body },
+        }),
+      cost: async () => (await spent()) - before,
+    };
+  };
+
+  it.each(['See https://example.com', 'http://t.co/abc', '[www.example.com](https://www.example.com)', 'example.com'])(
+    'are refused with a link, before anything is recorded, sent or paid: %s',
+    async (body) => {
+      const { send, cost } = await setUp();
+      const response = await send(body, 'with-link');
+      expect(response.statusCode).toBe(422);
+      expect(response.json()).toMatchObject({
+        error: { code: 'REPLY_LINK_BLOCKED', message: expect.stringContaining('$0.20') as string },
+      });
+      expect(requests).toHaveLength(0);
+      expect(await cost()).toBe(0);
+      expect(await connection.db.select().from(schema.replyOutbox)).toHaveLength(0);
+      // The same key still works for the reply without it.
+      expect((await send('See my profile', 'with-link')).statusCode).toBe(201);
+      expect(await cost()).toBe(X_COSTS.reply);
+    },
+  );
+
+  it('may have links if the user allows them, at the price X can charge', async () => {
+    const { send, cost } = await setUp({ xReplyLinks: true });
+    expect((await send('See https://example.com')).statusCode).toBe(201);
+    expect(await cost()).toBe(X_COSTS.replyWithLink);
+  });
+
+  it('stop at the limit for the month, and can be sent later', async () => {
+    // The sync reads one post, and then there is room for exactly two replies.
+    const limit = X_COSTS.post + 2 * X_COSTS.reply;
+    const { send, cost } = await setUp({ xSpend: { perSync: usd(1), perMonth: limit } });
+    const three = await Promise.all([send('One', 'a'), send('Two', 'b'), send('Three', 'c')]);
+    expect(three.map(({ statusCode }) => statusCode).sort()).toEqual([201, 201, 429]);
+    expect(requests).toHaveLength(2);
+    expect(await cost()).toBe(2 * X_COSTS.reply);
+
+    const index = three.findIndex(({ statusCode }) => statusCode === 429);
+    expect(three[index]?.json()).toMatchObject({ error: { code: 'SPEND_CAP_REACHED' } });
+    now = new Date('2026-07-01T00:00:00.000Z');
+    answer = (request) =>
+      request.path.endsWith('/oauth2/token')
+        ? xLogin(request)
+        : { status: 201, body: { data: { id: 'later' } } };
+    const again = await send(['One', 'Two', 'Three'][index] ?? '', ['a', 'b', 'c'][index]);
+    expect(again.statusCode).toBe(201);
+  });
+
+  it('do not stop because of the limit per sync', async () => {
+    const { send } = await setUp({ xSpend: { perSync: usd(0.1), perMonth: usd(5) } });
+    for (let count = 0; count < 8; count += 1) expect((await send(`Hi ${count}`)).statusCode).toBe(201);
+  });
+});
+
 describe('requests from elsewhere', () => {
   it('only answers on localhost, except for login callbacks', async () => {
     const from = (host: string, url: string) => app.inject({ url, headers: { host } });
@@ -677,6 +926,53 @@ describe('requests from elsewhere', () => {
     expect((await post('https://evil.example')).statusCode).toBe(403);
     expect((await post(WEB)).statusCode).toBe(200);
   });
+});
+
+it('lets replies on other platforms have links, and never charges them to X', async () => {
+  const instagram = stableId('account', 'instagram', '10');
+  await repositories.accounts.connect(
+    {
+      id: instagram,
+      userId: SEED_USER_ID,
+      platform: 'instagram',
+      platformAccountId: '10',
+      handle: 'ig',
+      displayName: 'IG',
+    },
+    {
+      encryptedAccessToken: await vault.encrypt('ACCESS-IG', 'instagram:10:access'),
+      encryptedRefreshToken: null,
+      tokenExpiresAt: null,
+    },
+  );
+  const postId = stableId('post', instagram, '55');
+  await repositories.posts.saveMany([
+    {
+      id: postId,
+      connectedAccountId: instagram,
+      platform: 'instagram',
+      platformPostId: '55',
+      feedSourceType: 'owned',
+      replyCapability: 'inline_api',
+      externalUrl: 'https://www.instagram.com/p/55',
+      mediaType: 'image',
+      mediaUrls: [],
+      title: null,
+      body: 'Hi',
+      authorHandle: 'ig',
+      authorDisplayName: 'IG',
+      publishedAt: now.toISOString(),
+    },
+  ]);
+  answer = () => ({ body: { id: '99' } });
+  const response = await app.inject({
+    method: 'POST',
+    url: `/api/posts/${postId}/replies`,
+    payload: { connectedAccountId: instagram, body: 'See https://example.com' },
+  });
+  expect(response.statusCode).toBe(201);
+  expect(JSON.stringify(requests.map(({ params }) => params))).toContain('https://example.com');
+  expect(await connection.db.select().from(schema.usageLedger)).toEqual([]);
 });
 
 it('accepts WEB_ORIGINS with a trailing slash, for requests and login redirects', async () => {

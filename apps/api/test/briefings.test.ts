@@ -31,7 +31,7 @@ import {
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeHttp } from '../../../packages/core/test/support/fake-http.js';
-import { createServices, type Services } from '../src/index.js';
+import { createServices, DEFAULT_QUOTAS, type Quotas, type Services } from '../src/index.js';
 import { readConfig } from '../src/config.js';
 import { createRuntime } from '../src/runtime.js';
 import { startScheduler } from '../src/scheduler.js';
@@ -57,15 +57,20 @@ const platformCalls = adapters.flatMap((adapter) =>
   (['postReply', 'fetchPosts', 'fetchComments'] as const).map((method) => vi.spyOn(adapter, method)),
 );
 
+/** Most tests are not about the limits, so these are out of the way. */
+const PLENTY: Partial<Quotas> = { manualBriefingsPerDay: 50 };
+
 async function start(
   schedule: Partial<BriefingSchedule> = {},
   clock: () => Date = () => now,
+  quotas = PLENTY,
 ): Promise<void> {
   services = createServices({
     repositories,
     adapters: createAdapterRegistry(adapters),
     ai,
     briefingSchedule: { enabled: true, hour: 8, timeZone: 'UTC', ...schedule },
+    quotas,
     now: clock,
   });
   await app?.close();
@@ -475,6 +480,90 @@ describe('the morning briefing', () => {
   });
 });
 
+describe('the limit of new briefings a day', () => {
+  const usage = async () => (await services.usage.getUsage(USER)).manualBriefings;
+  const refused = async () => {
+    const error = expectError(await send('POST', '/api/briefings/generate'), 429);
+    expect(error.code).toBe('QUOTA_EXCEEDED');
+    return error.message;
+  };
+  const at = (iso: string) => (now = new Date(iso));
+  beforeEach(() => start({}, undefined, {}));
+
+  it('allows one besides the morning briefing, and the next one on the next day', async () => {
+    const write = vi.spyOn(ai, 'generateBriefing');
+    expect(await usage()).toEqual({ limit: 1, left: 1 });
+    expect(await services.briefings.generateScheduledBriefing(USER)).not.toBeNull();
+    expect(await usage()).toEqual({ limit: 1, left: 1 });
+    await generate();
+    expect(await usage()).toEqual({ limit: 1, left: 0 });
+    expect(await refused()).toMatch(/one new briefing a day/);
+    // Also after a restart, and without asking the AI.
+    await start({}, undefined, {});
+    await refused();
+    expect(write).toHaveBeenCalledTimes(2);
+
+    at('2026-02-21T00:00:00.000Z');
+    await generate();
+    await refused();
+    // The morning briefing does not mind.
+    at('2026-02-21T09:00:00.000Z');
+    expect(await services.briefings.generateScheduledBriefing(USER)).not.toBeNull();
+  });
+
+  it('goes by the calendar of the chosen time zone', async () => {
+    const tokyo = { timeZone: 'Asia/Tokyo' };
+    await start(tokyo, undefined, {});
+    // 23:59 on the 20th in Tokyo, then midnight.
+    at('2026-02-20T14:59:59.000Z');
+    await generate();
+    await refused();
+    at('2026-02-20T15:00:00.000Z');
+    await generate();
+    at('2026-02-21T00:00:00.000Z');
+    await refused();
+  });
+
+  it('cannot be passed by two at once, in one process or in two', async () => {
+    const statuses = await Promise.all(
+      [1, 2, 3].map(async () => (await send('POST', '/api/briefings/generate')).statusCode),
+    );
+    expect(statuses.sort()).toEqual([201, 409, 409]);
+
+    at('2026-02-22T12:00:00.000Z');
+    // Each of these has its own idea of what is being written.
+    const processes = [1, 2, 3].map(() =>
+      createServices({ repositories, adapters: createAdapterRegistry(adapters), ai, now: () => now }),
+    );
+    const results = await Promise.allSettled(
+      processes.map(({ briefings }) => briefings.generateBriefing(USER)),
+    );
+    expect(results.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected', 'rejected']);
+    for (const result of results) {
+      if (result.status === 'rejected') expect(result.reason).toMatchObject({ code: 'QUOTA_EXCEEDED' });
+    }
+  });
+
+  it('does not count one that failed', async () => {
+    vi.spyOn(ai, 'generateBriefing').mockRejectedValueOnce(new AiProviderError('AI_UNAVAILABLE', 'Down'));
+    expectError(await send('POST', '/api/briefings/generate'), 503);
+    expect(await usage()).toEqual({ limit: 1, left: 1 });
+    await generate();
+    await refused();
+  });
+
+  it('can be raised, or set to none', async () => {
+    await start({}, undefined, { manualBriefingsPerDay: 2 });
+    await generate();
+    await generate();
+    expect(await refused()).toMatch(/2 new briefings a day/);
+    // Lowered on the same day.
+    await start({}, undefined, { manualBriefingsPerDay: 0 });
+    expect(await usage()).toEqual({ limit: 0, left: 0 });
+    await refused();
+  });
+});
+
 describe('the scheduler', () => {
   const MINUTE = 60_000;
   beforeEach(() => {
@@ -540,6 +629,46 @@ describe('repurposing', () => {
     targetPlatforms: ['x', 'instagram', 'threads', 'facebook'],
   };
   const repurpose = (payload: object) => send('POST', '/api/ai/repurpose', payload);
+
+  describe('up to the limit of drafts a month', () => {
+    const left = async () => (await services.usage.getUsage(USER)).aiDrafts.left;
+    const drafts = (count: number) => repurpose({ ...video, targetPlatforms: video.targetPlatforms.slice(0, count) });
+
+    it('counts each draft, and refuses before asking the AI', async () => {
+      const write = vi.spyOn(ai, 'generateRepurposeDrafts');
+      await start({}, undefined, { aiDraftsPerMonth: 6 });
+      expect((await drafts(4)).statusCode).toBe(200);
+      expect(await left()).toBe(2);
+      // All or nothing: three do not fit any more, but two do.
+      const error = expectError(await drafts(3), 429);
+      expect(error.code).toBe('QUOTA_EXCEEDED');
+      expect(error.message).toMatch(/^Only 2 of your 6 .*2026-03-01/);
+      expect((await drafts(2)).statusCode).toBe(200);
+      expect(expectError(await drafts(1), 429).message).toMatch(/^None of your 6/);
+      expect(write).toHaveBeenCalledTimes(2);
+
+      now = new Date('2026-03-01T00:00:00.000Z');
+      expect(await left()).toBe(6);
+      expect((await drafts(4)).statusCode).toBe(200);
+    });
+
+    it('holds for requests at the same moment', async () => {
+      await start({}, undefined, { aiDraftsPerMonth: 5 });
+      const statuses = await Promise.all([2, 2, 2].map(async (count) => (await drafts(count)).statusCode));
+      expect(statuses.sort()).toEqual([200, 200, 429]);
+      expect(await left()).toBe(1);
+    });
+
+    it('does not count what failed or was not valid', async () => {
+      vi.spyOn(ai, 'generateRepurposeDrafts').mockRejectedValueOnce(
+        new AiProviderError('AI_BAD_RESPONSE', 'Cut off'),
+      );
+      expectError(await drafts(4), 502);
+      expectError(await repurpose({ ...video, targetPlatforms: [] }), 400);
+      expectError(await repurpose({ sourcePostId: stableId('post', 'none'), targetPlatforms: ['x'] }), 404);
+      expect(await left()).toBe(DEFAULT_QUOTAS.aiDraftsPerMonth);
+    });
+  });
 
   it('turns a video into a draft for each platform, with its length', async () => {
     const response = await repurpose({ ...video, tone: 'Dry', callToAction: 'Subscribe!' });

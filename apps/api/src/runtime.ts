@@ -19,7 +19,10 @@ import { createCredentialStore } from './services/credential-store.js';
 
 /** Builds the services for a configuration. Used by every entry point, HTTP or not. */
 export function createRuntime(options: {
-  config: Pick<Config, 'platforms' | 'xReadLimits' | 'watchlistWindowDays' | 'ai' | 'briefingSchedule'>;
+  config: Pick<
+    Config,
+    'platforms' | 'quotas' | 'xProfileCacheDays' | 'watchlistWindowDays' | 'ai' | 'briefingSchedule'
+  >;
   repositories: Repositories;
   http: HttpClient;
   /** For the AI provider, which takes much longer to answer than the platforms. */
@@ -32,7 +35,7 @@ export function createRuntime(options: {
   const { ai } = config;
   const common = {
     repositories,
-    xReadLimits: config.xReadLimits,
+    quotas: config.quotas,
     watchlistWindowDays: config.watchlistWindowDays,
     ai:
       ai.provider === 'anthropic'
@@ -58,7 +61,7 @@ export function createRuntime(options: {
     ...(oauth.threads ? [createThreadsOAuth(oauth.threads, http, now)] : []),
     ...(oauth.x ? [createXOAuth(oauth.x, http, now)] : []),
   ];
-  const { accounts } = repositories;
+  const { accounts, profiles } = repositories;
   const credentials = createCredentialStore({ accounts, vault, providers, now });
   const { accessTokenFor } = credentials;
   const adapters = createAdapterRegistry([
@@ -69,7 +72,13 @@ export function createRuntime(options: {
       now,
       ...(options.sleep && { sleep: options.sleep }),
     }),
-    new LiveXAdapter({ http, accessTokenFor, now }),
+    new LiveXAdapter({
+      http,
+      accessTokenFor,
+      profiles,
+      profileMaxAgeDays: config.xProfileCacheDays,
+      now,
+    }),
   ]);
   return createServices({ ...common, adapters, live: { providers, vault, credentials } });
 }

@@ -386,6 +386,18 @@ describe('requests from a phone', () => {
     expect(expectError(closed, 401).code).toBe('TOKEN_REQUIRED');
   });
 
+  it('cannot pass for this computer with the headers of a proxy', async () => {
+    for (const name of ['x-forwarded-for', 'x-real-ip', 'forwarded', 'x-client-ip']) {
+      for (const claim of ['127.0.0.1', '::1', 'for=127.0.0.1;host=localhost']) {
+        const headers = { host: 'localhost:4000', [name]: claim, 'x-forwarded-host': 'localhost' };
+        expect(expectError(await ask(headers), 401).code).toBe('TOKEN_REQUIRED');
+      }
+    }
+    // The other way round, the claims of a program on this computer change nothing either.
+    const local = { host: 'localhost:4000', 'x-forwarded-for': PHONE, 'x-forwarded-host': 'evil.example' };
+    expect((await ask(local, { from: '127.0.0.1' })).statusCode).toBe(200);
+  });
+
   it('do not open the API to websites, not even with the token', async () => {
     const origin = 'https://evil.example';
     for (const from of [PHONE, '127.0.0.1']) {

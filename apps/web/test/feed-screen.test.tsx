@@ -250,6 +250,14 @@ describe('comment drawer on a post that allows inline replies', () => {
     expect(within(card).getByLabelText('Open comments, 2')).toBeInTheDocument();
     restore();
 
+    const blocked = api.intercept(/replies/, () =>
+      apiError(422, 'REPLY_LINK_BLOCKED', 'Links in X replies are turned off. Remove "example.com".'),
+    );
+    await user.click(drawer.getByRole('button', { name: 'Send reply' }));
+    expect(await drawer.findByText(/turned off\. Remove "example\.com"/)).toBeInTheDocument();
+    expect(drawer.getByRole('textbox')).toHaveValue('Hello');
+    blocked();
+
     api.intercept(/replies/, () => Promise.reject(new TypeError('Failed to fetch')));
     await user.click(drawer.getByRole('button', { name: 'Send reply' }));
     expect(await drawer.findByText(/won't be posted twice/)).toBeInTheDocument();

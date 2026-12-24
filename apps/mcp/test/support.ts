@@ -7,8 +7,11 @@ import {
 } from '@social-crm/core';
 import { createRepositories, SEED_USER_ID, type DatabaseConnection } from '@social-crm/db';
 import { vi } from 'vitest';
+import { createCallLimiter } from '../src/index.js';
 
 export const USER = { userId: SEED_USER_ID };
+/** Room for everything that a test does. */
+export const manyCalls = () => createCallLimiter({ maxPerDay: 10_000 });
 export const NOW = new Date('2026-02-20T12:00:00.000Z');
 
 /** Services with everything that writes, publishes, syncs or costs money under watch. */

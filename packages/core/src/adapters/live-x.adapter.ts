@@ -5,23 +5,28 @@ import {
   assertParentOnPost,
   AuthExpiredError,
   RateLimitError,
-  ReadBudgetExceededError,
   ReplyOutcomeUnknownError,
+  SpendCapReachedError,
   SpendLimitError,
   type FollowingList,
   type FollowingQuery,
   type PageQuery,
   type PlatformAdapter,
+  type PlatformProfile,
   type PostPage,
   type PostQuery,
   type PostReplyRequest,
+  type ProfileCache,
 } from '../adapter.js';
 import { stableId } from '../ids.js';
+import { findLink } from '../links.js';
 import { replyCapabilityFor } from '../reply-policy.js';
+import { X_COSTS, type SpendBudget } from '../spending.js';
 import type {
   ConnectedAccount,
   IsoTimestamp,
   MediaType,
+  MetricSnapshot,
   Page,
   Platform,
   UnifiedComment,
@@ -48,7 +53,19 @@ const SEARCH_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 /** When X began to put the time into the ids of posts. */
 const POST_ID_EPOCH_MS = 1_288_834_974_657;
 
-const userSchema = z.object({ id: z.string(), username: z.string(), name: z.string() });
+/** The most users or posts that X returns by id at once. */
+const MAX_IDS = 100;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const userSchema = z.object({
+  id: z.string(),
+  username: z.string(),
+  name: z.string(),
+  profile_image_url: z.string().optional(),
+});
+type XUser = z.infer<typeof userSchema>;
+/** Who wrote a post. */
+type Author = Pick<PlatformProfile, 'handle' | 'displayName'>;
 const count = z.number().int().nonnegative().optional();
 
 const xPostSchema = z.object({
@@ -96,6 +113,10 @@ const listSchema = z.object({
 });
 type XList = z.infer<typeof listSchema>;
 
+const metricsSchema = z.object({
+  data: z.array(xPostSchema.pick({ id: true, public_metrics: true })).default([]),
+});
+
 const followingSchema = z.object({
   data: z.array(userSchema.extend({ description: z.string().optional() })).default([]),
   meta: z.object({ next_token: z.string().optional() }).default({}),
@@ -108,28 +129,33 @@ const problemSchema = z.object({
 });
 
 const POST_FIELDS = {
-  'tweet.fields': 'created_at,public_metrics,referenced_tweets,attachments,note_tweet',
-  'user.fields': 'username,name',
+  'tweet.fields': 'author_id,created_at,public_metrics,referenced_tweets,attachments,note_tweet',
 };
+const USER_FIELDS = 'username,name,profile_image_url';
 /** Goes with the `attachments.media_keys` expansion, which leaves out URLs by default. */
 const MEDIA_FIELDS = { 'media.fields': 'url,preview_image_url' };
 
 export interface LiveXAdapterOptions {
   http: HttpClient;
   accessTokenFor: AccessTokenProvider;
+  /** Outlives this adapter, so that a restart does not pay for the same profiles again. */
+  profiles: ProfileCache;
+  /** After how many days a profile is read again to name the author of something new. */
+  profileMaxAgeDays?: number | undefined;
   now?: () => Date;
 }
 
 /**
- * X API v2. X bills for every item it returns, so all reads need a `budget` and
- * are counted against it: each post, and each author profile sent along with them.
+ * X API v2. X bills for every item it returns, and for every reply, so everything needs a
+ * `budget`. The most that a request can cost is reserved before it is sent.
+ *
+ * Author profiles cost twice as much as posts. So they are not requested along with the
+ * posts, which would pay for the same people every time, but looked up once and remembered.
  */
 export class LiveXAdapter implements PlatformAdapter {
   readonly platforms = ['x'] as const satisfies readonly Platform[];
 
   readonly #options: LiveXAdapterOptions;
-  /** Looking up a user costs a read, and ids never change. */
-  readonly #userIds = new Map<string, z.infer<typeof userSchema>>();
 
   constructor(options: LiveXAdapterOptions) {
     this.#options = options;
@@ -141,26 +167,27 @@ export class LiveXAdapter implements PlatformAdapter {
       ...MEDIA_FIELDS,
       pagination_token: query.cursor ?? undefined,
     };
-    const self = { id: account.platformAccountId, username: account.handle, name: account.displayName };
-
     if (query.sourceType === 'mention') {
-      const list = await this.list(account, `/users/${self.id}/mentions`, query, {
-        params: {
-          ...params,
-          since_id: query.sinceId,
-          expansions: 'author_id,attachments.media_keys',
+      const { list, authors } = await this.list(
+        account,
+        `/users/${account.platformAccountId}/mentions`,
+        query,
+        {
+          params: { ...params, since_id: query.sinceId, expansions: 'attachments.media_keys' },
+          withAuthors: true,
+          minimum: 5,
+          cursorParam: 'pagination_token',
         },
-        withAuthors: true,
-        minimum: 5,
-        cursorParam: 'pagination_token',
-      });
-      return this.toPage(account, query, list, null);
+      );
+      return this.toPage(account, query, list, (post) => authors.get(post.author_id ?? ''));
     }
 
     const author =
-      query.sourceType === 'owned' ? self : await this.findUser(account, query);
+      query.sourceType === 'owned'
+        ? { ...account, platformUserId: account.platformAccountId }
+        : await this.findUser(account, query);
     if (!author) return { items: [], nextCursor: null, metrics: [] };
-    const list = await this.list(account, `/users/${author.id}/tweets`, query, {
+    const { list } = await this.list(account, `/users/${author.platformUserId}/tweets`, query, {
       params: {
         ...params,
         // X does not say which of the two wins. So an id from before `since` is left out,
@@ -174,7 +201,30 @@ export class LiveXAdapter implements PlatformAdapter {
       minimum: 5,
       cursorParam: 'pagination_token',
     });
-    return this.toPage(account, query, list, author);
+    return this.toPage(account, query, list, () => author);
+  }
+
+  async fetchMetrics(
+    account: ConnectedAccount,
+    posts: readonly UnifiedPost[],
+    { budget }: { budget?: SpendBudget | undefined },
+  ): Promise<MetricSnapshot[]> {
+    if (posts.length === 0) return [];
+    const wanted = Math.min(posts.length, MAX_IDS);
+    const granted = await this.reserve(budget, X_COSTS.post, wanted, 1);
+    const reserved = granted * X_COSTS.post;
+    const ids = posts.slice(0, granted).map((post) => post.platformPostId);
+    const response = await this.read(
+      account,
+      '/tweets',
+      { ids: ids.join(','), 'tweet.fields': 'public_metrics' },
+      budget,
+      reserved,
+    );
+    const { data } = parseBody('x', metricsSchema, response.body);
+    await budget?.release(Math.max(reserved - data.length * X_COSTS.post, 0));
+    const capturedAt = this.now().toISOString();
+    return data.map((source) => toMetrics(account, source, capturedAt));
   }
 
   async fetchComments(
@@ -186,21 +236,16 @@ export class LiveXAdapter implements PlatformAdapter {
     if (this.now().getTime() - Date.parse(post.publishedAt) >= SEARCH_WINDOW_MS) {
       return { items: [], nextCursor: null };
     }
-    const list = await this.list(account, '/tweets/search/recent', query, {
-      params: {
-        ...POST_FIELDS,
-        query: `conversation_id:${post.platformPostId}`,
-        expansions: 'author_id',
-      },
+    const { list, authors } = await this.list(account, '/tweets/search/recent', query, {
+      params: { ...POST_FIELDS, query: `conversation_id:${post.platformPostId}` },
       withAuthors: true,
       minimum: 10,
       cursorParam: 'next_token',
     });
-    const users = new Map(list.includes.users.map((user) => [user.id, user]));
     const items = list.data
       .filter((reply) => reply.id !== post.platformPostId)
       .map((reply): UnifiedComment => {
-        const author = users.get(reply.author_id ?? '');
+        const author = authors.get(reply.author_id ?? '');
         const parentId = reply.referenced_tweets?.find((ref) => ref.type === 'replied_to')?.id;
         return {
           id: stableId('comment', post.id, reply.id),
@@ -212,8 +257,8 @@ export class LiveXAdapter implements PlatformAdapter {
           platform: 'x',
           platformCommentId: reply.id,
           body: commentText(reply.note_tweet?.text ?? reply.text),
-          authorHandle: toHandle(author?.username, reply.author_id),
-          authorDisplayName: author?.name || 'Unknown',
+          authorHandle: toHandle(author?.handle, reply.author_id),
+          authorDisplayName: author?.displayName || 'Unknown',
           isOwn: reply.author_id === account.platformAccountId,
           publishedAt: toIsoTimestamp('x', reply.created_at),
         };
@@ -222,22 +267,24 @@ export class LiveXAdapter implements PlatformAdapter {
   }
 
   async fetchFollowing(account: ConnectedAccount, query: FollowingQuery): Promise<FollowingList> {
-    if (!query.budget) throw new AdapterError('x', 'Reading from X requires a read budget');
-    const granted = await query.budget.reserve(query.limit, 1);
+    const budget = requireBudget(query.budget);
+    const granted = await budget.reserve(X_COSTS.user, query.limit, 1);
     if (granted === null) return { accounts: [], budgetLimited: true };
+    const reserved = granted * X_COSTS.user;
     const response = await this.read(
       account,
       `/users/${account.platformAccountId}/following`,
-      { max_results: granted, 'user.fields': 'name,username,description' },
-      query,
-      granted,
-      true,
+      { max_results: granted, 'user.fields': `${USER_FIELDS},description` },
+      budget,
+      reserved,
       'Reconnect this X account first. Its login is from before this app could ask for whom you follow.',
     );
     const { data, meta } = parseBody('x', followingSchema, response.body);
     // Fewer than were paid for, and no more pages: that was everyone, not the budget's doing.
     const isEveryone = data.length < granted && meta.next_token === undefined;
-    await query.budget.release(Math.max(granted - data.length, 0));
+    await budget.release(Math.max(reserved - data.length * X_COSTS.user, 0));
+    // Paid for, so putting one of them on the watchlist later costs nothing more.
+    await this.remember(data);
     return {
       accounts: data.map((user) => ({
         handle: toHandle(user.username),
@@ -254,6 +301,8 @@ export class LiveXAdapter implements PlatformAdapter {
     assertParentOnPost(parentComment, post);
 
     const token = await this.#options.accessTokenFor(account);
+    const cost = findLink(body) === null ? X_COSTS.reply : X_COSTS.replyWithLink;
+    await this.reserve(request.budget, cost, 1, 1);
     let response: HttpResponse;
     try {
       response = await this.#options.http({
@@ -269,7 +318,10 @@ export class LiveXAdapter implements PlatformAdapter {
       throw new ReplyOutcomeUnknownError(post, { cause: error });
     }
     if (response.status >= 500) throw new ReplyOutcomeUnknownError(post);
-    if (response.status >= 300) throw this.toError(account, response);
+    if (response.status >= 300) {
+      await request.budget?.release(cost);
+      throw this.toError(account, response);
+    }
 
     const created = z.object({ data: z.object({ id: z.string() }) }).safeParse(response.body);
     // X accepted it, so without an id the reply is live but cannot be recorded.
@@ -293,18 +345,90 @@ export class LiveXAdapter implements PlatformAdapter {
     return this.#options.now?.() ?? new Date();
   }
 
-  private async findUser(account: ConnectedAccount, query: PostQuery) {
+  /**
+   * Whose posts to read. A known one is never looked up again, however old: the id does not
+   * change. If someone else takes over the handle, `ProfileCache.save` makes room for them.
+   */
+  private async findUser(account: ConnectedAccount, query: PostQuery): Promise<PlatformProfile | null> {
     const handle = query.watchedHandle ?? '';
     if (!/^\w{1,20}$/.test(handle)) return null;
-    const known = this.#userIds.get(handle);
+    const known = await this.#options.profiles.findByHandle('x', handle);
     if (known) return known;
 
-    const response = await this.read(account, `/users/by/username/${handle}`, {}, query, 1);
+    await this.reserve(query.budget, X_COSTS.user, 1, 1);
+    const response = await this.read(
+      account,
+      `/users/by/username/${handle}`,
+      { 'user.fields': USER_FIELDS },
+      query.budget,
+      X_COSTS.user,
+    );
     // Renamed and deleted accounts are reported as an error next to the missing data.
     const { data } = parseBody('x', z.object({ data: userSchema.optional() }), response.body);
-    if (data) this.#userIds.set(handle, data);
-    await query.budget?.release(data ? 0 : 1);
-    return data ?? null;
+    if (!data) {
+      await query.budget?.release(X_COSTS.user);
+      return null;
+    }
+    const [profile = null] = await this.remember([data]);
+    return profile;
+  }
+
+  private async remember(users: readonly XUser[]): Promise<PlatformProfile[]> {
+    const fetchedAt = this.now().toISOString();
+    const profiles = users.map(
+      (user): PlatformProfile => ({
+        platformUserId: user.id,
+        handle: toHandle(user.username),
+        displayName: user.name.trim() || user.username,
+        avatarUrl: user.profile_image_url ?? null,
+        fetchedAt,
+      }),
+    );
+    await this.#options.profiles.save('x', profiles);
+    return profiles;
+  }
+
+  /**
+   * Who wrote these posts, by user id. Only looks up those that are not known, or whose
+   * profile is too old. The caller has reserved one profile for each post, and what is not
+   * needed of that is given back here.
+   */
+  private async findAuthors(
+    account: ConnectedAccount,
+    list: XList,
+    budget: SpendBudget | undefined,
+  ): Promise<Map<string, Author>> {
+    const { profiles, profileMaxAgeDays = 7 } = this.#options;
+    const authors = new Map<string, Author>([[account.platformAccountId, account]]);
+    const add = (found: readonly PlatformProfile[]) => {
+      for (const profile of found) authors.set(profile.platformUserId, profile);
+    };
+    const missing = () => [
+      ...new Set(list.data.flatMap(({ author_id: id }) => (id && !authors.has(id) ? id : []))),
+    ];
+
+    const included = list.includes.users;
+    add(await this.remember(included));
+    const oldest = new Date(this.now().getTime() - profileMaxAgeDays * DAY_MS).toISOString();
+    const known = await profiles.findByIds('x', missing());
+    add(known.filter(({ fetchedAt }) => fetchedAt >= oldest));
+
+    const ids = missing();
+    const unneeded = list.data.length - included.length - ids.length;
+    await budget?.release(Math.max(unneeded * X_COSTS.user, 0));
+    if (ids.length === 0) return authors;
+    const response = await this.read(
+      account,
+      '/users',
+      { ids: ids.join(','), 'user.fields': USER_FIELDS },
+      budget,
+      ids.length * X_COSTS.user,
+    );
+    // Deleted and suspended accounts are left out, and not billed.
+    const { data } = parseBody('x', z.object({ data: z.array(userSchema).default([]) }), response.body);
+    add(await this.remember(data));
+    await budget?.release(Math.max(ids.length - data.length, 0) * X_COSTS.user);
+    return authors;
   }
 
   private async list(
@@ -313,57 +437,58 @@ export class LiveXAdapter implements PlatformAdapter {
     query: PageQuery,
     options: {
       params: Params;
-      /** Author profiles come back with the posts and count as reads too. */
+      /** Whether the posts are by different people, who then have to be found out. */
       withAuthors: boolean;
       /** Smallest page X accepts. */
       minimum: number;
       cursorParam: 'pagination_token' | 'next_token';
     },
-  ): Promise<XList> {
-    const readsPerPost = options.withAuthors ? 2 : 1;
+  ): Promise<{ list: XList; authors: Map<string, Author> }> {
+    // With room for every author, so that posts that were paid for never lack theirs.
+    const itemCost = X_COSTS.post + (options.withAuthors ? X_COSTS.user : 0);
     const wanted = Math.min(Math.max(query.limit, options.minimum), 100);
-    const reserved = await this.reserve(
-      query,
-      wanted * readsPerPost,
-      options.minimum * readsPerPost,
-    );
+    const size = await this.reserve(query.budget, itemCost, wanted, options.minimum);
+    const reserved = size * itemCost;
     const response = await this.read(
       account,
       path,
       {
         ...options.params,
-        max_results: Math.floor(reserved / readsPerPost),
+        max_results: size,
         [options.cursorParam]: query.cursor ?? undefined,
       },
-      query,
+      query.budget,
       reserved,
-      true,
     );
     const list = parseBody('x', listSchema, response.body);
-    const used = list.data.length + list.includes.users.length;
-    await query.budget?.release(Math.max(reserved - used, 0));
-    return list;
+    await query.budget?.release(Math.max(size - list.data.length, 0) * itemCost);
+    const authors = options.withAuthors
+      ? await this.findAuthors(account, list, query.budget)
+      : new Map<string, Author>();
+    return { list, authors };
   }
 
-  private async reserve(query: Pick<PageQuery, 'budget'>, wanted: number, minimum: number): Promise<number> {
-    if (!query.budget) throw new AdapterError('x', 'Reading from X requires a read budget');
-    const reserved = await query.budget.reserve(wanted, minimum);
-    if (reserved === null) throw new ReadBudgetExceededError('x');
-    return reserved;
+  private async reserve(
+    budget: SpendBudget | undefined,
+    itemCost: number,
+    wanted: number,
+    minimum: number,
+  ): Promise<number> {
+    const granted = await requireBudget(budget).reserve(itemCost, wanted, minimum);
+    if (granted === null) throw new SpendCapReachedError('x');
+    return granted;
   }
 
-  /** Sends a read whose cost is reserved first, unless the caller already did. */
+  /** Sends a read whose cost was reserved. Gives that back if X did not bill it. */
   private async read(
     account: ConnectedAccount,
     path: string,
     params: Params,
-    query: Pick<PageQuery, 'budget'>,
-    cost: number,
-    alreadyReserved = false,
+    budget: SpendBudget | undefined,
+    reserved: number,
     /** What to say if the login does not allow this. */
     ifForbidden?: string,
   ): Promise<HttpResponse> {
-    if (!alreadyReserved) await this.reserve(query, cost, cost);
     let response: HttpResponse;
     try {
       const token = await this.#options.accessTokenFor(account);
@@ -374,14 +499,14 @@ export class LiveXAdapter implements PlatformAdapter {
       });
     } catch (error) {
       // After a timeout X may still have billed the read, so only then is it kept.
-      if (!(error instanceof HttpNetworkError)) await query.budget?.release(cost);
+      if (!(error instanceof HttpNetworkError)) await budget?.release(reserved);
       if (error instanceof HttpNetworkError) {
         throw new AdapterError('x', "Couldn't reach X", { cause: error });
       }
       throw error;
     }
     if (response.status >= 300) {
-      await query.budget?.release(cost);
+      await budget?.release(reserved);
       if (response.status === 403 && ifForbidden) throw new AdapterError('x', ifForbidden);
       throw this.toError(account, response);
     }
@@ -420,16 +545,14 @@ export class LiveXAdapter implements PlatformAdapter {
     account: ConnectedAccount,
     query: PostQuery,
     list: XList,
-    /** `null` when every post has its own author. */
-    onlyAuthor: z.infer<typeof userSchema> | null,
+    authorOf: (post: XPost) => Author | undefined,
   ): PostPage {
-    const users = new Map(list.includes.users.map((user) => [user.id, user]));
     const media = new Map(list.includes.media.map((item) => [item.media_key, item]));
     const capturedAt = this.now().toISOString();
 
     const items = list.data.map((source): UnifiedPost => {
-      const author = onlyAuthor ?? users.get(source.author_id ?? '');
-      const handle = toHandle(author?.username, source.author_id);
+      const author = authorOf(source);
+      const handle = toHandle(author?.handle, source.author_id);
       const attached = (source.attachments?.media_keys ?? []).flatMap(
         (key) => media.get(key) ?? [],
       );
@@ -446,13 +569,18 @@ export class LiveXAdapter implements PlatformAdapter {
         title: null,
         body: source.note_tweet?.text ?? source.text,
         authorHandle: handle,
-        authorDisplayName: author?.name || 'Unknown',
+        authorDisplayName: author?.displayName || 'Unknown',
         publishedAt: toIsoTimestamp('x', source.created_at),
       };
     });
     const metrics = list.data.map((source) => toMetrics(account, source, capturedAt));
     return { items, nextCursor: list.meta.next_token ?? null, metrics };
   }
+}
+
+function requireBudget(budget: SpendBudget | undefined): SpendBudget {
+  if (!budget) throw new AdapterError('x', 'Using X requires a spending budget');
+  return budget;
 }
 
 /** To the second, which is the form in X's documentation. */
@@ -470,7 +598,11 @@ function toMediaType(types: string[]): MediaType {
   return types.length > 1 ? 'carousel' : 'image';
 }
 
-function toMetrics(account: ConnectedAccount, source: XPost, capturedAt: string) {
+function toMetrics(
+  account: ConnectedAccount,
+  source: Pick<XPost, 'id' | 'public_metrics'>,
+  capturedAt: string,
+): MetricSnapshot {
   const counts = source.public_metrics;
   const postId = stableId('post', account.id, source.id);
   const reposts = counts?.retweet_count ?? counts?.repost_count;

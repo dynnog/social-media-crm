@@ -15,6 +15,7 @@ import {
   type PipelineTrack,
   type SyncState,
   type UnifiedComment,
+  type UsageMeter,
 } from '@social-crm/core';
 import { sql } from 'drizzle-orm';
 import {
@@ -308,7 +309,7 @@ export const oauthStates = pgTable('oauth_states', {
   createdAt: createdAt(),
 });
 
-/** Billable reads per UTC day. */
+/** Not used. `usage_ledger` replaced it. */
 export const apiUsageLedger = pgTable(
   'api_usage_ledger',
   {
@@ -320,6 +321,44 @@ export const apiUsageLedger = pgTable(
     reads: integer('reads').notNull().default(0),
   },
   (t) => [primaryKey({ columns: [t.userId, t.platform, t.usageDate] })],
+);
+
+/** How much of each limit is used up. `UsageMeter` says what there is and how it is counted. */
+export const usageLedger = pgTable(
+  'usage_ledger',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    /** Text, not an enum, so that adding a limit needs no migration. */
+    meter: text('meter').$type<UsageMeter>().notNull(),
+    /**
+     * A connected account, or empty. Not a foreign key: removing an account and connecting
+     * it again must not start its month over.
+     */
+    scope: text('scope').notNull().default(''),
+    period: text('period').notNull(),
+    used: bigint('used', { mode: 'number' }).notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.meter, t.scope, t.period] })],
+);
+
+/** Public profiles that a platform charged for, so that nobody pays for them again. */
+export const platformProfileCache = pgTable(
+  'platform_profile_cache',
+  {
+    platform: platformEnum('platform').notNull(),
+    platformUserId: text('platform_user_id').notNull(),
+    /** Lowercase, without a leading `@`. */
+    handle: text('handle').notNull(),
+    displayName: text('display_name').notNull(),
+    avatarUrl: text('avatar_url'),
+    fetchedAt: instant('fetched_at').notNull(),
+  },
+  (t) => [
+    uniqueIndex('platform_profile_cache_user_unique').on(t.platform, t.platformUserId),
+    uniqueIndex('platform_profile_cache_handle_unique').on(t.platform, t.handle),
+  ],
 );
 
 export const syncStates = pgTable('sync_states', {

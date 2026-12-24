@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Providers } from '../src/app/providers';
 import { FeedScreen } from '../src/components/feed-screen';
-import { apiError, installFakeApi, makeAccount, makePost, makeReport } from './fake-api';
+import { apiError, installFakeApi, makeAccount, makePost, makeReport, makeUsage } from './fake-api';
 
 const instagram = makeAccount('instagram', 'insta', {
   lastSync: { at: '2026-01-15T12:00:00.000Z', status: 'ok' },
@@ -63,6 +63,19 @@ describe('mode and accounts', () => {
       'href',
       'http://localhost:4000/api/oauth/x/start',
     );
+  });
+
+  it('shows what X has cost this month, for each X account', async () => {
+    const x = makeAccount('x', 'paid');
+    const usage = makeUsage();
+    usage.x.accounts = [{ connectedAccountId: x.id, spentCents: 205, followingImported: false }];
+    installFakeApi({ accounts: [instagram, x], posts: [], usage });
+    renderScreen();
+    expect(await screen.findByText('$2.05 of $5.00 spent this month')).toBeInTheDocument();
+    const list = within(screen.getByRole('list', { name: 'Connected accounts' }));
+    const [first, second] = list.getAllByRole('listitem');
+    expect(first).not.toHaveTextContent('$');
+    expect(second).toHaveTextContent('$2.05');
   });
 
   it('prompts to reconnect when a reply finds the account expired', async () => {

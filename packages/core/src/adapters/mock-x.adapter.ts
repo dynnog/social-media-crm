@@ -1,4 +1,5 @@
 import type { FollowedAccount, FollowingList, FollowingQuery } from '../adapter.js';
+import { X_COSTS } from '../spending.js';
 import type { ConnectedAccount, Platform } from '../types.js';
 import { MockAdapter, type PostFixture } from './mock-base.js';
 
@@ -18,12 +19,12 @@ const FOLLOWING: readonly FollowedAccount[] = [
 export class MockXAdapter extends MockAdapter {
   readonly platforms = ['x'] as const satisfies readonly Platform[];
 
-  /** Counts against the budget like the real one, so that its limits can be tried out. */
+  /** Counts as money spent like the real one, so that the limits can be tried out. */
   async fetchFollowing(_account: ConnectedAccount, query: FollowingQuery): Promise<FollowingList> {
-    const granted = query.budget ? await query.budget.reserve(query.limit, 1) : query.limit;
+    const granted = query.budget ? await query.budget.reserve(X_COSTS.user, query.limit, 1) : query.limit;
     if (granted === null) return { accounts: [], budgetLimited: true };
     const accounts = FOLLOWING.slice(0, granted);
-    await query.budget?.release(granted - accounts.length);
+    await query.budget?.release((granted - accounts.length) * X_COSTS.user);
     return {
       accounts,
       budgetLimited: granted < query.limit && accounts.length === granted,

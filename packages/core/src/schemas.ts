@@ -26,6 +26,7 @@ import {
   type ThreadComment,
   type UnifiedComment,
   type UnifiedPost,
+  type UsageOverview,
   type XFollowingImportResult,
 } from './types.js';
 import { PIPELINE_STAGES, PIPELINE_TRACKS } from './pipeline.js';
@@ -260,6 +261,23 @@ export const capabilitiesSchema = z.object({
   oauthEnabled: z.object({ meta: z.boolean(), threads: z.boolean(), x: z.boolean() }),
 }) satisfies z.ZodType<Capabilities>;
 
+const quotaStatusSchema = z.object({ limit: total, left: total });
+
+export const usageOverviewSchema = z.object({
+  monthEndsAt: isoTimestampSchema,
+  x: z.object({
+    accounts: z.array(
+      z.object({ connectedAccountId: id, spentCents: total, followingImported: z.boolean() }),
+    ),
+    capCents: total,
+    watched: total,
+    watchedLimit: total,
+    replyLinksAllowed: z.boolean(),
+  }),
+  manualBriefings: quotaStatusSchema,
+  aiDrafts: quotaStatusSchema,
+}) satisfies z.ZodType<UsageOverview>;
+
 /** Body of every failed HTTP response. */
 export const apiErrorSchema = z.object({
   error: z.object({
@@ -290,6 +308,9 @@ const pageInput = {
 
 export const listAccountsInputSchema = z.object({ userId: id });
 export type ListAccountsInput = z.input<typeof listAccountsInputSchema>;
+
+export const getUsageInputSchema = z.object({ userId: id });
+export type GetUsageInput = z.input<typeof getUsageInputSchema>;
 
 export const listFeedInputSchema = z.object({
   userId: id,

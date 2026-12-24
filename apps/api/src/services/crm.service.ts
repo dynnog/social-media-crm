@@ -16,6 +16,7 @@ import {
   NotFoundError,
   parseLinkedInConnections,
   PlatformMismatchError,
+  QuotaExceededError,
   recordInteractionInputSchema,
   setFeedSelectionInputSchema,
   toPage,
@@ -46,8 +47,10 @@ import {
   type UsageRepository,
   type XFollowingImportResult,
 } from '@social-crm/core';
+import type { Quotas } from '../quotas.js';
 import { parseInput } from './parse-input.js';
-import { createXBudget, type ReadLimits } from './x-budget.js';
+import { nextMonthDate } from './periods.js';
+import { createXBudget, followingImportOf } from './x-budget.js';
 
 const RECENT_POSTS = 10;
 const DAY_MS = 86_400_000;
@@ -111,8 +114,9 @@ export interface CrmService {
   importLinkedInCsv(input: ImportLinkedInCsvInput): Promise<LinkedInImportResult>;
   /**
    * Adds accounts that the user follows on X as contacts, in the order X gives them.
-   * Existing contacts are never changed. Each account read counts towards the limits for
-   * reading from X, and if they leave room for fewer, it reads fewer.
+   * Existing contacts are never changed. X charges for each account it returns, and if the
+   * spending limits leave room for fewer, it reads fewer. Rejects with `QuotaExceededError`
+   * if whom this X account follows was already imported this month.
    */
   importXFollowing(input: ImportXFollowingInput): Promise<XFollowingImportResult>;
 }
@@ -123,10 +127,10 @@ export function createCrmService(deps: {
   posts: PostRepository;
   usage: UsageRepository;
   adapters: AdapterRegistry;
-  xReadLimits: ReadLimits;
+  quotas: Pick<Quotas, 'xSpend'>;
   now: () => Date;
 }): CrmService {
-  const { accounts, contacts, posts, now } = deps;
+  const { accounts, contacts, posts, usage, now } = deps;
 
   /** Leaves everyone alone who is already a contact. In the list, the first of a handle counts. */
   async function importPeople(
@@ -309,9 +313,18 @@ export function createCrmService(deps: {
       const adapter = deps.adapters.get('x');
       if (!adapter.fetchFollowing) throw new AdapterError('x', 'X cannot be asked whom you follow');
 
-      const budget = createXBudget({ usage: deps.usage, limits: deps.xReadLimits, now, userId });
+      const at = now();
+      const month = followingImportOf(account, at);
+      if ((await usage.reserve(month, { wanted: 1, minimum: 1, cap: 1 })) === null) {
+        throw new QuotaExceededError(
+          `Whom @${account.handle} follows was already imported this month. You can do that again from ${nextMonthDate(at)}.`,
+        );
+      }
       try {
+        const budget = createXBudget({ usage, account, limits: deps.quotas.xSpend, now });
         const following = await adapter.fetchFollowing(account, { limit, budget });
+        // There was no money left to ask, so this was no import.
+        if (following.budgetLimited && following.accounts.length === 0) await usage.release(month, 1);
         const result = await importPeople(
           userId,
           following.accounts.map(({ handle, displayName, bio }) => ({
@@ -323,6 +336,7 @@ export function createCrmService(deps: {
         );
         return { ...result, budgetLimited: following.budgetLimited };
       } catch (error) {
+        await usage.release(month, 1);
         if (error instanceof AuthExpiredError) await accounts.setStatus(account.id, 'expired');
         throw error;
       }

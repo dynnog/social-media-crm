@@ -7,6 +7,7 @@ import {
   platformSchema,
 } from '@social-crm/core';
 import { z } from 'zod';
+import type { CallLimiter } from './call-limiter.js';
 import { describeFailure } from './failure.js';
 import type { CrmReader } from './reader.js';
 
@@ -40,8 +41,9 @@ const toResult = (data: Record<string, unknown>, summary: string): CallToolResul
 export function registerTools(
   server: McpServer,
   reader: CrmReader,
-  reportError: (error: unknown) => void,
+  hooks: { countCall: CallLimiter; reportError: (error: unknown) => void },
 ): void {
+  const { countCall, reportError } = hooks;
   /** The input is strict, so that a misspelled filter is an error and not ignored. */
   function addTool<Shape extends z.ZodRawShape, Data extends Record<string, unknown>>(tool: {
     name: string;
@@ -54,6 +56,7 @@ export function registerTools(
     const inputSchema: z.ZodObject<Shape, z.core.$strict> = z.strictObject(tool.input);
     const call = async (input: unknown): Promise<CallToolResult> => {
       try {
+        countCall();
         const data = await tool.read(inputSchema.parse(input));
         return toResult(data, tool.summarize(data));
       } catch (error) {

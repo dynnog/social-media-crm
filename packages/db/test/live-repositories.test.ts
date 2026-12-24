@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   ConflictError,
   stableId,
@@ -10,6 +12,7 @@ import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   createRepositories,
+  migrationsFolder,
   openLocalDatabase,
   schema,
   SEED_ACCOUNTS,
@@ -240,25 +243,166 @@ it('hands out each login once and clears expired ones', async () => {
   expect(await oauthStates.take('hash-1')).toBeNull();
 });
 
-describe('read ledger', () => {
-  const day = { userId: SEED_USER_ID, platform: 'x' as const, day: '2026-06-01' };
+it('adds the ledger and the profile cache without touching anything that exists', () => {
+  const file = readFileSync(join(migrationsFolder, '0006_cost_quota_hardening.sql'), 'utf8');
+  const statements = file.split('--> statement-breakpoint').map((statement) => statement.trim());
+  expect(statements).toHaveLength(5);
+  const added = /^(CREATE TABLE|CREATE UNIQUE INDEX "platform_profile_cache_\w+" ON|ALTER TABLE) "(platform_profile_cache|usage_ledger)"/;
+  for (const statement of statements) {
+    expect(statement).toMatch(added);
+    expect(statement.replace('ON DELETE cascade ON UPDATE no action', '')).not.toMatch(
+      /\b(DROP|DELETE|UPDATE|INSERT|TRUNCATE|RENAME|SET)\b/i,
+    );
+  }
+});
+
+describe('usage ledger', () => {
+  const spending = {
+    userId: SEED_USER_ID,
+    meter: 'x_spend' as const,
+    accountId: SEED_ACCOUNTS.xMain.id,
+    period: '2026-06',
+  };
 
   it('never passes the cap, even with simultaneous reservations', async () => {
     const { usage } = repositories;
-    const granted = await Promise.all(Array.from({ length: 8 }, () => usage.reserve(day, 20, 5, 90)));
-    expect(granted.reduce<number>((sum, reads) => sum + (reads ?? 0), 0)).toBe(90);
-    expect(granted.filter((reads) => reads === null)).toHaveLength(3);
-    expect(await usage.get(day)).toBe(90);
+    // $0.90, in items of $0.01.
+    const items = { size: 10_000, wanted: 20, minimum: 5, cap: 900_000 };
+    const granted = await Promise.all(Array.from({ length: 8 }, () => usage.reserve(spending, items)));
+    expect(granted.reduce<number>((sum, count) => sum + (count ?? 0), 0)).toBe(90);
+    expect(granted.filter((count) => count === null)).toHaveLength(3);
+    expect(await usage.get(spending)).toBe(900_000);
   });
 
-  it('gives reads back, and starts again the next day', async () => {
+  it('only grants whole items, and gives back what is released', async () => {
     const { usage } = repositories;
-    await usage.release(day, 15);
-    expect(await usage.reserve(day, 20, 5, 90)).toBe(15);
-    expect(await usage.reserve({ ...day, day: '2026-06-02' }, 20, 5, 90)).toBe(20);
-    await usage.release(day, 1_000);
-    expect(await usage.get(day)).toBe(0);
+    const items = { size: 10_000, wanted: 20, minimum: 1, cap: 900_000 };
+    await usage.release(spending, 29_999);
+    expect(await usage.reserve(spending, items)).toBe(2);
+    expect(await usage.get(spending)).toBe(890_001);
+    expect(await usage.reserve(spending, items)).toBeNull();
+    await usage.release(spending, 0);
+    await usage.release(spending, 9_999_999);
+    expect(await usage.get(spending)).toBe(0);
   });
+
+  it('keeps periods, accounts and limits apart', async () => {
+    const { usage } = repositories;
+    const once = { wanted: 1, minimum: 1, cap: 1 };
+    const others = [
+      spending,
+      { ...spending, period: '2026-07' },
+      { ...spending, accountId: SEED_ACCOUNTS.instagramMain.id },
+      { ...spending, meter: 'x_following_import' as const },
+      { userId: SEED_USER_ID, meter: 'ai_draft' as const, period: '2026-06' },
+    ];
+    for (const other of others) expect(await usage.reserve(other, once)).toBe(1);
+    for (const other of others) expect(await usage.reserve(other, once)).toBeNull();
+  });
+
+  it('counts large amounts exactly, and survives a cap that was lowered', async () => {
+    const { usage } = repositories;
+    const large = { ...spending, period: '2026-08' };
+    const items = { size: 200_000, wanted: 1, minimum: 1, cap: Number.MAX_SAFE_INTEGER };
+    expect(await usage.reserve(large, { ...items, size: 5_000_000_000_001 })).toBe(1);
+    expect(await usage.reserve(large, items)).toBe(1);
+    expect(await usage.get(large)).toBe(5_000_000_200_001);
+    expect(await usage.reserve(large, { ...items, cap: 1 })).toBeNull();
+  });
+});
+
+describe('profile cache', () => {
+  const profile = (platformUserId: string, handle: string, displayName = handle) => ({
+    platformUserId,
+    handle,
+    displayName,
+    avatarUrl: null,
+    fetchedAt: NOW,
+  });
+  const names = async () => {
+    const found = await repositories.profiles.findByIds('x', ['1', '2', '3']);
+    return found.map(({ platformUserId, handle }) => `${platformUserId} ${handle}`).sort();
+  };
+
+  it('finds a profile by handle or id, on its own platform', async () => {
+    const { profiles } = repositories;
+    const ana = { ...profile('1', 'ana', 'Ana'), avatarUrl: 'https://img.example/a.jpg' };
+    await profiles.save('x', [ana, profile('2', 'ben')]);
+    expect(await profiles.findByHandle('x', 'ana')).toEqual(ana);
+    expect(await profiles.findByHandle('threads', 'ana')).toBeNull();
+    expect(await profiles.findByHandle('x', 'nobody')).toBeNull();
+    expect(await names()).toEqual(['1 ana', '2 ben']);
+    expect(await profiles.findByIds('x', [])).toEqual([]);
+    await profiles.save('threads', [profile('1', 'ana')]);
+    expect(await names()).toEqual(['1 ana', '2 ben']);
+  });
+
+  it('follows handles that change hands, and never fails on repeats', async () => {
+    const { profiles } = repositories;
+    await profiles.save('x', []);
+    // Ana took a new name, and someone else took her old one.
+    await profiles.save('x', [profile('1', 'ana_b')]);
+    expect(await profiles.findByHandle('x', 'ana')).toBeNull();
+    await profiles.save('x', [profile('3', 'ana'), profile('3', 'ana', 'Again')]);
+    expect(await names()).toEqual(['1 ana_b', '2 ben', '3 ana']);
+    await profiles.save('x', [profile('1', 'ben')]);
+    expect(await names()).toEqual(['1 ben', '3 ana']);
+    await Promise.all(Array.from({ length: 5 }, () => profiles.save('x', [profile('2', 'cleo')])));
+    expect(await names()).toEqual(['1 ben', '2 cleo', '3 ana']);
+  });
+});
+
+it('finds own posts whose counts are due to be read again', async () => {
+  const { posts } = repositories;
+  const accountId = SEED_ACCOUNTS.xBuilds.id;
+  const make = (key: string, publishedAt: string, feedSourceType: 'owned' | 'mention' = 'owned') =>
+    makePost(`due_${key}`, {
+      id: stableId('post', accountId, key),
+      connectedAccountId: accountId,
+      feedSourceType,
+      publishedAt,
+    });
+  const recent = '2026-06-01T10:00:00.000Z';
+  const all = {
+    never: make('never', '2026-06-01T11:00:00.000Z'),
+    old: make('old', recent),
+    fresh: make('fresh', recent),
+    unread: make('unread', '2026-06-01T09:00:00.000Z'),
+    past: make('past', '2026-05-20T10:00:00.000Z'),
+    mention: make('mention', recent, 'mention'),
+  };
+  await posts.saveMany(Object.values(all));
+  const count = (post: UnifiedPost, capturedAt: string, comments: number | null) => ({
+    id: stableId('metric', post.id, capturedAt),
+    connectedAccountId: accountId,
+    postId: post.id,
+    capturedAt,
+    likes: 1,
+    comments,
+    shares: null,
+    views: null,
+    followers: null,
+  });
+  const [early, late] = ['2026-06-01T10:30:00.000Z', '2026-06-01T11:30:00.000Z'];
+  await posts.saveMetrics([
+    count(all.old, early, 1),
+    count(all.fresh, early, 1),
+    count(all.fresh, late, 2),
+    count(all.unread, early, 1),
+    // Its comments could not be read then.
+    count(all.unread, late, null),
+  ]);
+  const query = {
+    accountId,
+    publishedSince: '2026-05-29T00:00:00.000Z',
+    countedBefore: '2026-06-01T11:00:00.000Z',
+    limit: 10,
+  };
+  const due = async (change: Partial<typeof query> = {}) =>
+    (await posts.listOutdated({ ...query, ...change })).map((post) => post.platformPostId);
+  expect(await due()).toEqual(['due_never', 'due_old', 'due_unread']);
+  expect(await due({ limit: 1 })).toEqual(['due_never']);
+  expect(await due({ accountId: SEED_ACCOUNTS.instagramMain.id })).toEqual([]);
 });
 
 it('lists the handles of contacts tagged for the watchlist', async () => {

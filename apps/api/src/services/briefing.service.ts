@@ -7,6 +7,7 @@ import {
   groundBriefing,
   listBriefingsInputSchema,
   NotFoundError,
+  QuotaExceededError,
   repurposeInputSchema,
   toPage,
   ValidationError,
@@ -26,9 +27,13 @@ import {
   type RepurposeRequest,
   type RepurposeResult,
   type SourcePlatform,
+  type UsagePeriod,
+  type UsageRepository,
 } from '@social-crm/core';
+import type { Quotas } from '../quotas.js';
 import { assembleContext, assemblePerformance } from './briefing-context.js';
 import { parseInput } from './parse-input.js';
+import { localClock, monthOf, nextMonthDate } from './periods.js';
 
 export interface BriefingSchedule {
   enabled: boolean;
@@ -42,12 +47,14 @@ export interface BriefingSchedule {
  * Writes text for the user to read, from data that is already stored. It has no access to
  * the platforms, so nothing here can publish anything.
  *
- * Methods that generate reject with `AiProviderError` if the provider fails, saving nothing.
+ * Methods that generate reject with `AiProviderError` if the provider fails, saving nothing,
+ * and with `QuotaExceededError` before asking it if the user has reached a limit. An attempt
+ * that fails does not count towards that.
  */
 export interface BriefingService {
   /**
-   * Writes and stores a briefing about right now. Rejects with `ConflictError` while
-   * another one is being written, because each can cost money.
+   * Writes and stores a briefing about right now, up to `manualBriefingsPerDay`. Rejects
+   * with `ConflictError` while another one is being written, because each can cost money.
    */
   generateBriefing(input: GenerateBriefingInput): Promise<AiBriefing>;
   /**
@@ -62,24 +69,9 @@ export interface BriefingService {
   getPerformance(input: GetPerformanceInput): Promise<PlatformPerformance[]>;
   /**
    * Suggests posts for other platforms, based on a stored post or on pasted content. They
-   * are returned and not stored.
+   * are returned and not stored. Each draft counts towards `aiDraftsPerMonth`.
    */
   repurposeContent(input: RepurposeInput): Promise<RepurposeResult>;
-}
-
-/** The day and hour on the user's clock. */
-function localClock(at: Date, timeZone: string | undefined): { date: string; hour: number } {
-  const parts = new Intl.DateTimeFormat('en', {
-    timeZone,
-    hourCycle: 'h23',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-  }).formatToParts(at);
-  const read = (type: Intl.DateTimeFormatPartTypes) =>
-    parts.find((part) => part.type === type)?.value ?? '';
-  return { date: `${read('year')}-${read('month')}-${read('day')}`, hour: Number(read('hour')) };
 }
 
 export function createBriefingService(deps: {
@@ -88,32 +80,66 @@ export function createBriefingService(deps: {
   contacts: ContactRepository;
   briefings: BriefingRepository;
   ai: AiProvider;
+  usage: UsageRepository;
+  quotas: Pick<Quotas, 'manualBriefingsPerDay' | 'aiDraftsPerMonth'>;
   schedule: BriefingSchedule;
   now: () => Date;
 }): BriefingService {
-  const { accounts, posts, briefings, ai, schedule, now } = deps;
+  const { accounts, posts, briefings, ai, usage, quotas, schedule, now } = deps;
   const generating = new Set<string>();
+
+  /** Counts `amount` before `work` starts, all or nothing, and takes it back if that fails. */
+  async function countedAs<T>(
+    period: UsagePeriod,
+    amount: number,
+    cap: number,
+    explain: (left: number) => string,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    if ((await usage.reserve(period, { wanted: amount, minimum: amount, cap })) === null) {
+      throw new QuotaExceededError(explain(Math.max(cap - (await usage.get(period)), 0)));
+    }
+    try {
+      return await work();
+    } catch (error) {
+      await usage.release(period, amount);
+      throw error;
+    }
+  }
 
   async function generate(userId: string, kind: BriefingKind, at: Date): Promise<AiBriefing | null> {
     if (generating.has(userId)) throw new ConflictError('A briefing is already being written');
     generating.add(userId);
     try {
-      const context = await assembleContext(deps, userId, at);
-      const content = groundBriefing(context, await ai.generateBriefing(context));
-      return await briefings.save({
-        id: crypto.randomUUID(),
-        userId,
-        kind,
-        briefingDate: localClock(at, schedule.timeZone).date,
-        provider: ai.name,
-        model: ai.model,
-        content,
-        context,
-        createdAt: at.toISOString(),
-      });
+      if (kind === 'scheduled_morning') return await write(userId, kind, at);
+      const cap = quotas.manualBriefingsPerDay;
+      return await countedAs(
+        { userId, meter: 'manual_briefing', period: localClock(at, schedule.timeZone).date },
+        1,
+        cap,
+        () =>
+          `You can write ${cap === 1 ? 'one new briefing' : `${cap} new briefings`} a day, besides the morning briefing. Try again tomorrow.`,
+        () => write(userId, kind, at),
+      );
     } finally {
       generating.delete(userId);
     }
+  }
+
+  async function write(userId: string, kind: BriefingKind, at: Date): Promise<AiBriefing | null> {
+    const context = await assembleContext(deps, userId, at);
+    const content = groundBriefing(context, await ai.generateBriefing(context));
+    return briefings.save({
+      id: crypto.randomUUID(),
+      userId,
+      kind,
+      briefingDate: localClock(at, schedule.timeZone).date,
+      provider: ai.name,
+      model: ai.model,
+      content,
+      context,
+      createdAt: at.toISOString(),
+    });
   }
 
   async function readSource(
@@ -185,13 +211,23 @@ export function createBriefingService(deps: {
         repurposeInputSchema,
         input,
       );
-      const drafts = await ai.generateRepurposeDrafts({
+      const request: RepurposeRequest = {
         source: await readSource(userId, source),
         targetPlatforms,
         tone: tone || null,
         notes: notes || null,
         callToAction: callToAction || null,
-      });
+      };
+      const at = now();
+      const cap = quotas.aiDraftsPerMonth;
+      const drafts = await countedAs(
+        { userId, meter: 'ai_draft', period: monthOf(at) },
+        targetPlatforms.length,
+        cap,
+        (left) =>
+          `${left === 0 ? 'None' : `Only ${left}`} of your ${cap} AI drafts for this month ${left === 1 ? 'is' : 'are'} left. You get new ones on ${nextMonthDate(at)}.`,
+        () => ai.generateRepurposeDrafts(request),
+      );
       return { drafts: drafts.map(finishDraft) };
     },
   };

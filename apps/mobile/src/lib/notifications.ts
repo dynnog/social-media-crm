@@ -8,6 +8,9 @@ export interface Notice {
   body: string;
 }
 
+/** The handler belongs to the whole app, so it is set once. */
+let isHandlerSet = false;
+
 /**
  * Loaded only when needed: some environments cannot even load it, and Expo Go warns about
  * remote notifications, which this app does not use. `null` where there are none.
@@ -15,7 +18,20 @@ export interface Notice {
 async function load() {
   if (Platform.OS === 'web') return null;
   try {
-    return await import('expo-notifications');
+    const notifications = await import('expo-notifications');
+    if (!isHandlerSet) {
+      // Without this, nothing is shown while the app is open.
+      notifications.setNotificationHandler({
+        handleNotification: async () => ({
+          shouldShowBanner: true,
+          shouldShowList: true,
+          shouldPlaySound: false,
+          shouldSetBadge: false,
+        }),
+      });
+      isHandlerSet = true;
+    }
+    return notifications;
   } catch {
     return null;
   }
@@ -48,14 +64,6 @@ export async function sendLocalNotification(notice: Notice): Promise<boolean> {
   try {
     const notifications = await load();
     if (!notifications || !(await notifications.getPermissionsAsync()).granted) return false;
-    notifications.setNotificationHandler({
-      handleNotification: async () => ({
-        shouldShowBanner: true,
-        shouldShowList: true,
-        shouldPlaySound: false,
-        shouldSetBadge: false,
-      }),
-    });
     await notifications.scheduleNotificationAsync({
       content: { title: notice.title, body: notice.body },
       trigger: Platform.OS === 'android' ? { channelId: CHANNEL } : null,

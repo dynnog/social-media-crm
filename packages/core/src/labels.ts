@@ -7,6 +7,8 @@ import {
   type FeedSourceType,
   type MediaType,
   type Platform,
+  type QuotaStatus,
+  type UsageOverview,
 } from './types.js';
 
 /** Platforms with an adapter. */
@@ -59,3 +61,25 @@ export const stageLabel = ({ pipelineTrack, pipelineStage }: PipelinePosition): 
 
 export const isFollowUpDue = ({ nextFollowUpAt }: Pick<CrmContact, 'nextFollowUpAt'>): boolean =>
   nextFollowUpAt !== null && Date.parse(nextFollowUpAt) <= Date.now();
+
+const dollars = (cents: number): string => `$${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}`;
+
+/** Such as "$0.35 of $5.00 spent this month". `null` for accounts that cost nothing. */
+export function describeSpending({ x }: UsageOverview, connectedAccountId: string): string | null {
+  const account = x.accounts.find((other) => other.connectedAccountId === connectedAccountId);
+  return account
+    ? `${dollars(account.spentCents)} of ${dollars(x.capCents)} spent this month`
+    : null;
+}
+
+/** `null` unless more X accounts are watched than a sync reads. */
+export const describeWatchlistLimit = ({ x }: UsageOverview): string | null =>
+  x.watched > x.watchedLimit
+    ? `You chose ${x.watched} X accounts, but a sync only reads the first ${x.watchedLimit} by handle, because X charges for each.`
+    : null;
+
+export const describeBriefingsLeft = ({ limit, left }: QuotaStatus): string | null =>
+  left > 0 ? null : `You have used today's ${limit === 1 ? 'new briefing' : `${limit} new briefings`}. You can write another one tomorrow.`;
+
+export const describeDraftsLeft = ({ limit, left }: QuotaStatus): string =>
+  `${left} of ${limit} AI drafts left this month.`;

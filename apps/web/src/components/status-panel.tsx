@@ -1,15 +1,16 @@
-import type {
-  AccountOverview,
-  Capabilities,
-  OAuthProviderName,
-  Platform,
-  SyncReport,
-  SyncStatus,
+import {
+  describeSpending,
+  type AccountOverview,
+  type Capabilities,
+  type OAuthProviderName,
+  type Platform,
+  type SyncReport,
+  type SyncStatus,
 } from '@social-crm/core';
 import { useEffect, useState, type ReactNode } from 'react';
 import { loginUrl } from '../lib/api-client';
 import { formatTime, PLATFORM_LABELS } from '../lib/labels';
-import { useCapabilities, useSync } from '../lib/queries';
+import { useCapabilities, useSync, useUsage } from '../lib/queries';
 import { PlatformIcon } from './platform-icon';
 import { Button } from './ui';
 
@@ -25,7 +26,7 @@ const LOGINS: { provider: OAuthProviderName; label: string; platforms: Platform[
 
 const SYNC_LABELS: Record<SyncStatus, string> = {
   ok: 'Synced',
-  budget_limited: 'Stopped at the read limit',
+  budget_limited: 'Stopped at the spending limit',
   rate_limited: "Stopped by the platform's rate limit",
   auth_expired: 'Needs reconnecting',
   failed: 'Sync failed',
@@ -124,6 +125,7 @@ function ConnectOptions({ capabilities }: { capabilities: Capabilities }) {
 
 export function StatusPanel({ accounts }: { accounts: AccountOverview[] }) {
   const capabilities = useCapabilities();
+  const usage = useUsage();
   const sync = useSync();
   const loginResult = useLoginResult();
   const expired = accounts.filter((account) => account.status !== 'active');
@@ -191,6 +193,11 @@ export function StatusPanel({ accounts }: { accounts: AccountOverview[] }) {
                         ? `${SYNC_LABELS[account.lastSync.status]}, ${formatTime(account.lastSync.at)}`
                         : 'Connected, not synced yet'}
                   </span>
+                  {usage.data && (
+                    <span className="w-full text-xs text-muted empty:hidden">
+                      {describeSpending(usage.data, account.id)}
+                    </span>
+                  )}
                 </li>
               ))}
             </ul>

@@ -1,8 +1,8 @@
 import { act, screen, waitFor } from '@testing-library/react-native';
 import { setStringAsync } from 'expo-clipboard';
 import * as Notifications from 'expo-notifications';
-import { apiError } from './fake-api';
-import { button, flip, openApp, owned } from './open-app';
+import { apiError, makeUsage } from './fake-api';
+import { button, flip, openApp, owned, x } from './open-app';
 
 describe('briefings', () => {
   it('show the latest one, the history and a new one', async () => {
@@ -15,6 +15,29 @@ describe('briefings', () => {
     await user.press(await button('Generate briefing now'));
     expect(await screen.findAllByText('Summary of number 3')).toHaveLength(2);
     expect(api.to(/generate$/)).toHaveLength(1);
+  });
+
+  it('stop for today once the limit is reached', async () => {
+    const { api, user } = await openApp('/briefings');
+    expect(await button('Generate briefing now')).toBeEnabled();
+    const usedUp = makeUsage({
+      manualBriefings: { limit: 1, left: 0 },
+      aiDrafts: { limit: 100, left: 0 },
+    });
+    api.intercept(/usage$/, () => Response.json(usedUp));
+    api.intercept(/generate$/, () => apiError(429, 'QUOTA_EXCEEDED', 'One new briefing a day.'));
+    await user.press(await button('Generate briefing now'));
+    expect(await screen.findByText(/You can write another one tomorrow/)).toBeOnTheScreen();
+    expect(screen.getByText('One new briefing a day.')).toBeOnTheScreen();
+    expect(await button('Generate briefing now')).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeOnTheScreen();
+
+    await user.press(await button('Repurpose studio'));
+    expect(await screen.findByText('0 of 100 AI drafts left this month.')).toBeOnTheScreen();
+    await user.press(await button('Post: Choose'));
+    await user.press(await button('Instagram: Body of ig_owned'));
+    await user.press(await button('Draft for X'));
+    expect(await button('Generate drafts')).toBeDisabled();
   });
 
   it('turn a post or a pasted text into drafts that can only be copied', async () => {
@@ -78,6 +101,17 @@ describe('settings', () => {
       'Bearer test-phone-0123456789-abcdefghijklm',
     );
     expect(address).toHaveProp('value', 'http://192.168.1.20:4000');
+  });
+
+  it('show what X has cost, and whether too many accounts are watched', async () => {
+    const { api, user } = await openApp('/settings');
+    const usage = makeUsage();
+    usage.x.accounts = [{ connectedAccountId: x.id, spentCents: 123, followingImported: false }];
+    usage.x.watched = 30;
+    api.intercept(/usage$/, () => Response.json(usage));
+    await user.press(await button('Sync now'));
+    expect(await screen.findByText(/on X: \$1\.23 of \$5\.00 spent this month/)).toBeOnTheScreen();
+    expect(screen.getByText(/You chose 30 X accounts/)).toBeOnTheScreen();
   });
 
   it('sync when asked to', async () => {

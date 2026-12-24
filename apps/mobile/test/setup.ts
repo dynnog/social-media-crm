@@ -21,6 +21,13 @@ jest.mock('expo-notifications', () => ({
 }));
 // Loads a font after it is shown, which tests would have to wait for.
 jest.mock('@expo/vector-icons/Ionicons', () => () => null);
+// A switch tells its native view to go back if the app did not accept a change. The views of
+// React Native's test renderer take no such commands, and it logs an error for each one.
+jest.mock('react-native/Libraries/Components/Switch/SwitchNativeComponent', () => ({
+  __esModule: true,
+  ...jest.requireActual<object>('react-native/Libraries/Components/Switch/SwitchNativeComponent'),
+  Commands: { setValue: () => {} },
+}));
 
 afterEach(() => {
   mockSecureStore.clear();

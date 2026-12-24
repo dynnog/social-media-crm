@@ -14,6 +14,7 @@ import {
   repurposeResultSchema,
   syncReportSchema,
   unifiedCommentSchema,
+  usageOverviewSchema,
   type AccountOverview,
   type AiBriefing,
   type Capabilities,
@@ -35,6 +36,7 @@ import {
   type SetFeedSelectionInput,
   type SyncReport,
   type UnifiedComment,
+  type UsageOverview,
 } from '@social-crm/core/client';
 import { z } from 'zod';
 import { getSettings } from './settings';
@@ -179,6 +181,9 @@ export async function checkConnection(signal?: AbortSignal): Promise<Capabilitie
   return request('/api/config/capabilities', capabilitiesSchema, { signal });
 }
 
+export const fetchUsage = (signal?: AbortSignal): Promise<UsageOverview> =>
+  request('/api/usage', usageOverviewSchema, { signal });
+
 export const syncNow = (): Promise<SyncReport> => post('/api/sync', syncReportSchema, {}, SYNC_TIMEOUT_MS);
 
 const accountListSchema = z.object({ items: z.array(accountOverviewSchema) });
@@ -201,14 +206,14 @@ export const fetchComments = (
   signal?: AbortSignal,
 ): Promise<CommentThread> =>
   request(
-    `/api/posts/${postId}/comments?${query({ cursor, limit: COMMENTS_PAGE_SIZE })}`,
+    `/api/posts/${encodeURIComponent(postId)}/comments?${query({ cursor, limit: COMMENTS_PAGE_SIZE })}`,
     commentThreadSchema,
     { signal },
   );
 
 /** Marks the post's comments as handled, without a reply. */
 export const triagePost = (postId: string): Promise<FeedPost> =>
-  post(`/api/posts/${postId}/triage`, feedPostSchema);
+  post(`/api/posts/${encodeURIComponent(postId)}/triage`, feedPostSchema);
 
 export const sendReply = (
   postId: string,
@@ -216,7 +221,7 @@ export const sendReply = (
   /** Reuse it to retry the same reply: the API then never posts it twice. */
   idempotencyKey: string,
 ): Promise<UnifiedComment> =>
-  request(`/api/posts/${postId}/replies`, unifiedCommentSchema, {
+  request(`/api/posts/${encodeURIComponent(postId)}/replies`, unifiedCommentSchema, {
     method: 'POST',
     body: reply,
     headers: { 'idempotency-key': idempotencyKey },
@@ -234,22 +239,22 @@ export const fetchContacts = (
   });
 
 export const fetchContact = (contactId: string, signal?: AbortSignal): Promise<ContactDetail> =>
-  request(`/api/contacts/${contactId}`, contactDetailSchema, { signal });
+  request(`/api/contacts/${encodeURIComponent(contactId)}`, contactDetailSchema, { signal });
 
 export const createContact = (values: ContactValues): Promise<CrmContact> =>
   post('/api/contacts', crmContactSchema, values);
 
 /** Fields left out stay as they are. */
 export const updateContact = (contactId: string, values: Partial<ContactValues>): Promise<CrmContact> =>
-  request(`/api/contacts/${contactId}`, crmContactSchema, { method: 'PATCH', body: values });
+  request(`/api/contacts/${encodeURIComponent(contactId)}`, crmContactSchema, { method: 'PATCH', body: values });
 
 /** Notes that the user has just been in touch with the contact. */
 export const recordInteraction = (contactId: string): Promise<CrmContact> =>
-  post(`/api/contacts/${contactId}/interactions`, crmContactSchema);
+  post(`/api/contacts/${encodeURIComponent(contactId)}/interactions`, crmContactSchema);
 
 /** Notes the interaction and clears the follow-up. */
 export const completeFollowUp = (contactId: string): Promise<CrmContact> =>
-  post(`/api/contacts/${contactId}/follow-up/complete`, crmContactSchema);
+  post(`/api/contacts/${encodeURIComponent(contactId)}/follow-up/complete`, crmContactSchema);
 
 export type FeedSelection = Required<Omit<SetFeedSelectionInput, 'userId'>>;
 
