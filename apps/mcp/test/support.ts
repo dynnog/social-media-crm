@@ -1,6 +1,7 @@
 import { createServices, type Services } from '@social-crm/api';
 import {
   createAdapterRegistry,
+  MCP_META_CONSENT_VERSION,
   MockAiProvider,
   MockMetaAdapter,
   MockXAdapter,
@@ -13,6 +14,13 @@ export const USER = { userId: SEED_USER_ID };
 /** Room for everything that a test does. */
 export const manyCalls = () => createCallLimiter({ maxPerDay: 10_000 });
 export const NOW = new Date('2026-02-20T12:00:00.000Z');
+
+/** Most tests are about something else than consent, so the demo user has given it. */
+export const agreeToShare = ({ db }: DatabaseConnection, userId = SEED_USER_ID): Promise<void> =>
+  createRepositories(db).users.setMcpMetaConsent(userId, {
+    grantedAt: NOW.toISOString(),
+    version: MCP_META_CONSENT_VERSION,
+  });
 
 /** Services with everything that writes, publishes, syncs or costs money under watch. */
 export function createWatchedServices({ db }: DatabaseConnection) {

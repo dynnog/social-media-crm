@@ -17,16 +17,7 @@ import {
   type UnifiedPost,
 } from '@social-crm/core';
 import { sql } from 'drizzle-orm';
-import { createDatabase, type CrmDatabase } from './client.js';
-import {
-  connectedAccounts,
-  crmContactHandles,
-  crmContacts,
-  metricSnapshots,
-  unifiedComments,
-  unifiedPosts,
-  users,
-} from './schema.js';
+import { createDatabase, tablesOf, type CrmDatabase } from './client.js';
 
 export const SEED_USER_ID = stableId('user', 'demo');
 
@@ -106,8 +97,9 @@ async function collect<T>(fetchPage: (cursor: string | null) => Promise<Page<T>>
   return items;
 }
 
-/** The one user this installation has until there is a login. Returns whether it is new. */
+/** The one user of an installation without logins. Returns whether it is new. */
 export async function ensureLocalUser(db: CrmDatabase): Promise<boolean> {
+  const { users } = tablesOf(db);
   const added = await db
     .insert(users)
     .values({ id: SEED_USER_ID, email: 'demo@example.com', displayName: 'Demo Creator' })
@@ -117,6 +109,7 @@ export async function ensureLocalUser(db: CrmDatabase): Promise<boolean> {
 }
 
 async function addDemoContacts(db: CrmDatabase): Promise<void> {
+  const { crmContactHandles, crmContacts } = tablesOf(db);
   const seededAt = new Date(MOCK_NOW);
   await db.insert(crmContacts).values(
     SEED_CONTACTS.map(({ key, displayName, notes, tags, plan }) => ({
@@ -151,6 +144,7 @@ async function addDemoContacts(db: CrmDatabase): Promise<void> {
  * together with the user, so that deleted ones stay deleted.
  */
 export async function seedDatabase(db: CrmDatabase): Promise<void> {
+  const { connectedAccounts, metricSnapshots, unifiedComments, unifiedPosts } = tablesOf(db);
   const adapters = createAdapterRegistry([new MockMetaAdapter(), new MockXAdapter()]);
   const accounts = Object.values(SEED_ACCOUNTS);
   const posts: UnifiedPost[] = [];
@@ -206,14 +200,15 @@ export async function seedDatabase(db: CrmDatabase): Promise<void> {
 }
 
 export async function countRows(db: CrmDatabase): Promise<Record<string, number>> {
+  const tables = tablesOf(db);
   return {
-    users: await db.$count(users),
-    connected_accounts: await db.$count(connectedAccounts),
-    crm_contacts: await db.$count(crmContacts),
-    crm_contact_handles: await db.$count(crmContactHandles),
-    unified_posts: await db.$count(unifiedPosts),
-    unified_comments: await db.$count(unifiedComments),
-    metric_snapshots: await db.$count(metricSnapshots),
+    users: await db.$count(tables.users),
+    connected_accounts: await db.$count(tables.connectedAccounts),
+    crm_contacts: await db.$count(tables.crmContacts),
+    crm_contact_handles: await db.$count(tables.crmContactHandles),
+    unified_posts: await db.$count(tables.unifiedPosts),
+    unified_comments: await db.$count(tables.unifiedComments),
+    metric_snapshots: await db.$count(tables.metricSnapshots),
   };
 }
 
@@ -223,7 +218,13 @@ async function main(): Promise<void> {
   if (process.env['NODE_ENV'] === 'production') {
     throw new Error('Refusing to write demo data with NODE_ENV=production.');
   }
-  const { db, close } = createDatabase(url, { maxConnections: 1 });
+  if (process.env['AUTH_MODE'] === 'supabase') {
+    throw new Error('Refusing to write demo data where people sign in (AUTH_MODE=supabase).');
+  }
+  const { db, close } = createDatabase(url, {
+    maxConnections: 1,
+    ...(process.env['DB_SCHEMA'] && { schemaName: process.env['DB_SCHEMA'] }),
+  });
   try {
     await seedDatabase(db);
     console.table(await countRows(db));

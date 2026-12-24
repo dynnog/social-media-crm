@@ -7,7 +7,7 @@ import {
 import { useState } from 'react';
 import { useContacts, useFeedSelection, useUsage } from '../../lib/queries';
 import { useSettled } from '../../lib/use-settled';
-import { Button, Drawer, ErrorState, FIELD, Pill, Skeleton, TEXT_BUTTON } from '../ui';
+import { Button, Drawer, ErrorState, ErrorText, FIELD, Pill, Skeleton, TEXT_BUTTON } from '../ui';
 import { HandleBadge } from './badges';
 
 const PAGE_SIZE = 100;
@@ -133,7 +133,7 @@ function FeedPicker({ onDone }: { onDone: () => void }) {
       <footer className="border-t border-line p-4">
         {selection.isError && (
           <p role="alert" className="mb-3 text-sm text-danger">
-            Couldn't save it. {selection.error.message}
+            Couldn't save it. <ErrorText error={selection.error} />
           </p>
         )}
         <div className="flex items-center gap-3">

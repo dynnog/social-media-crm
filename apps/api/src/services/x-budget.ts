@@ -34,18 +34,28 @@ export function createXBudget(deps: {
 }): SpendBudget {
   const { usage, limits } = deps;
   const month = xSpendOf(deps.account, deps.now());
+  /** Includes what is being reserved at this moment, so that simultaneous calls share the limit. */
   let spent = 0;
+  const giveBack = (micros: number) => {
+    spent = Math.max(spent - micros, 0);
+  };
   return {
     async reserve(itemCost, wanted, minimum) {
       const allowed = Math.min(wanted, Math.floor((limits.perSync - spent) / itemCost));
-      const items = { size: itemCost, wanted: allowed, minimum, cap: limits.perMonth };
-      const granted = await usage.reserve(month, items);
-      spent += (granted ?? 0) * itemCost;
+      if (allowed < minimum || allowed <= 0) return null;
+      spent += allowed * itemCost;
+      let granted: number | null = null;
+      try {
+        const items = { size: itemCost, wanted: allowed, minimum, cap: limits.perMonth };
+        granted = await usage.reserve(month, items);
+      } finally {
+        giveBack((allowed - (granted ?? 0)) * itemCost);
+      }
       return granted;
     },
     async release(micros) {
       if (micros <= 0) return;
-      spent -= micros;
+      giveBack(micros);
       await usage.release(month, micros);
     },
   };

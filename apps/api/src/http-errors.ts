@@ -1,7 +1,10 @@
 import {
   AdapterError,
   AiProviderError,
+  AuthenticationError,
   AuthExpiredError,
+  AuthUnavailableError,
+  BillingUnavailableError,
   ConflictError,
   DomainError,
   HandleTakenError,
@@ -9,6 +12,7 @@ import {
   OAuthFailedError,
   OAuthNotConfiguredError,
   OAuthRejectedError,
+  PlanLimitError,
   PlatformMismatchError,
   QuotaExceededError,
   RateLimitError,
@@ -19,6 +23,7 @@ import {
   SpendCapReachedError,
   SpendLimitError,
   ValidationError,
+  WebhookSignatureError,
   type ApiErrorBody,
 } from '@social-crm/core';
 
@@ -29,7 +34,9 @@ export interface HttpFailure {
 }
 
 function statusOf(error: DomainError): number {
-  if (error instanceof ValidationError) return 400;
+  if (error instanceof ValidationError || error instanceof WebhookSignatureError) return 400;
+  if (error instanceof AuthenticationError) return 401;
+  if (error instanceof PlanLimitError) return 403;
   if (error instanceof PlatformMismatchError) return 400;
   if (error instanceof OAuthRejectedError) return 400;
   if (error instanceof NotFoundError) return 404;
@@ -45,6 +52,7 @@ function statusOf(error: DomainError): number {
     if (error.code === 'AI_RATE_LIMITED' || error.code === 'AI_SPEND_LIMIT') return 429;
     return error.code === 'AI_UNAVAILABLE' ? 503 : 502;
   }
+  if (error instanceof AuthUnavailableError || error instanceof BillingUnavailableError) return 503;
   // The platform is the one that failed, not this server.
   if (error instanceof AdapterError || error instanceof OAuthFailedError) return 502;
   return 500;
@@ -70,6 +78,13 @@ export function toHttpFailure(error: unknown): HttpFailure {
     if (error instanceof HandleTakenError) {
       const { handle, contact } = error;
       body.error.conflict = { ...handle, contactId: contact.id, contactName: contact.displayName };
+    }
+    if (error instanceof PlanLimitError) {
+      const { feature, tier, upgradeTo } = error;
+      body.error.upgrade = { feature, tier, upgradeTo: [...upgradeTo] };
+    }
+    if (error instanceof AuthenticationError) {
+      return { status: 401, body, headers: { 'www-authenticate': 'Bearer' } };
     }
     if (
       (error instanceof RateLimitError || error instanceof AiProviderError) &&

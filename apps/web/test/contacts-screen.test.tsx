@@ -520,6 +520,7 @@ it.each([
   ['/', 'Feed'],
   ['/contacts', 'Contacts'],
   ['/briefings', 'Briefings'],
+  ['/settings', 'Settings'],
 ])('marks the current page in the navigation at %s', (pathname, current) => {
   path.current = pathname;
   render(<SiteNav />);
@@ -527,6 +528,7 @@ it.each([
     '/',
     '/contacts',
     '/briefings',
+    '/settings',
   ]);
   expect(screen.getByRole('link', { current: 'page' })).toHaveTextContent(current);
 });
@@ -708,6 +710,24 @@ describe('importing contacts', () => {
     expect(names()).toContain('Ana Silva');
   });
 
+  it('says so if the plan had no room for some, or for anybody', async () => {
+    const api = installFakeApi({ accounts, posts, contacts });
+    const { user, drawer } = await openImport();
+    const restore = api.intercept(/linkedin-csv$/, () =>
+      Response.json({ imported: 3, skipped: 0, overLimit: 2, invalid: 0, totalRows: 5 }),
+    );
+    await user.upload(drawer.getByLabelText('Connections.csv'), csvFile(HEADER));
+    await user.click(drawer.getByRole('button', { name: 'Import connections' }));
+    expect(await drawer.findByText(/Your plan has no room for 2 more/)).toBeInTheDocument();
+    expect(drawer.getByRole('link', { name: 'See plans' })).toHaveAttribute('href', '/settings');
+
+    restore();
+    api.intercept(/linkedin-csv$/, () => apiError(403, 'PLAN_LIMIT_REACHED', 'Room for 25 contacts.'));
+    await user.upload(drawer.getByLabelText('Connections.csv'), csvFile(HEADER));
+    await user.click(drawer.getByRole('button', { name: 'Import connections' }));
+    expect(await drawer.findByRole('alert')).toHaveTextContent('Room for 25 contacts. See plans');
+  });
+
   it('explains a file that is something else or too large', async () => {
     const api = installFakeApi({ accounts, posts, contacts });
     const { user, drawer } = await openImport();
@@ -733,7 +753,7 @@ describe('importing contacts', () => {
     ).toBeInTheDocument();
 
     api.intercept(/x-following$/, () =>
-      Response.json({ imported: 1, skipped: 0, budgetLimited: true }),
+      Response.json({ imported: 1, skipped: 0, overLimit: 0, budgetLimited: true }),
     );
     const limit = drawer.getByLabelText(/^How many/);
     await user.clear(limit);

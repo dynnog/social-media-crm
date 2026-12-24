@@ -248,9 +248,14 @@ describe('repurposing', () => {
     const user = renderScreen();
     await user.click(screen.getByRole('button', { name: 'Repurpose' }));
     expect(generate()).toBeDisabled();
-    await user.type(screen.getByLabelText('Title'), 'Editing in half the time');
-    await user.type(screen.getByLabelText('Transcript, summary or text'), 'Three shortcuts. They help.');
-    await user.type(screen.getByLabelText('Link (optional)'), 'https://youtu.be/abc');
+    // Letter by letter, this took so long that it failed on a busy computer.
+    const paste = async (field: HTMLElement, text: string) => {
+      await user.click(field);
+      await user.paste(text);
+    };
+    await paste(screen.getByLabelText('Title'), 'Editing in half the time');
+    await paste(screen.getByLabelText('Transcript, summary or text'), 'Three shortcuts. They help.');
+    await paste(screen.getByLabelText('Link (optional)'), 'https://youtu.be/abc');
     expect(screen.getByLabelText('From')).toHaveDisplayValue('YouTube');
     expect(generate()).toBeDisabled();
     await user.click(screen.getByRole('button', { name: 'X' }));
@@ -272,7 +277,7 @@ describe('repurposing', () => {
     });
 
     await user.clear(x);
-    await user.type(x, 'Short and mine');
+    await paste(x, 'Short and mine');
     expect(x).toHaveAccessibleDescription('14 / 280');
     await user.click(screen.getByRole('button', { name: 'Copy X draft' }));
     expect(await screen.findByText('Copied')).toBeInTheDocument();

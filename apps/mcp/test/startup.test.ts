@@ -30,11 +30,16 @@ it('limits the calls of all connections together, in a database that stays read-
   const before = await inspect();
   expect(before.readOnly).toContain('"default_transaction_read_only":"on"');
 
-  const crm = await openCrm({ database, allowPrivateNotes: false, maxCallsPerDay: 2 });
+  const crm = await openCrm({
+    database,
+    isMultiUser: false,
+    allowPrivateNotes: false,
+    maxCallsPerDay: 2,
+  });
   const callFrom = async () => {
     const client = new Client({ name: 'test', version: '1' });
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-    await crm.createMcpServer().connect(serverSide);
+    await crm.createMcpServer(crm.localUserId).connect(serverSide);
     await client.connect(clientSide);
     const { isError = false } = await client.callTool({ name: 'get_master_feed', arguments: {} });
     await client.close();

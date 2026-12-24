@@ -1,5 +1,6 @@
 import { WATCHLIST_TAG, type CrmContact } from '@social-crm/core';
 import { useFeedSelection } from '../../lib/queries';
+import { ErrorText } from '../ui';
 import { WatchlistNote } from './badges';
 
 /** Chooses whether sync reads the contact's posts. Applies at once. */
@@ -38,7 +39,7 @@ export function FeedToggle({ contact }: { contact: CrmContact }) {
       {isOn && <WatchlistNote platforms={contact.handles.map(({ platform }) => platform)} />}
       {selection.isError && (
         <p role="alert" className="text-sm text-danger">
-          Couldn't change it. {selection.error.message}
+          Couldn't change it. <ErrorText error={selection.error} />
         </p>
       )}
     </div>

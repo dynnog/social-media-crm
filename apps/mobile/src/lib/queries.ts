@@ -24,17 +24,20 @@ import {
   completeFollowUp,
   createContact,
   fetchAccounts,
+  fetchBilling,
   fetchBriefings,
   fetchComments,
   fetchContact,
   fetchContacts,
   fetchFeed,
+  fetchMcpConsent,
   fetchUsage,
   generateBriefing,
   recordInteraction,
   repurposeContent,
   sendReply,
   setFeedSelection,
+  setMcpConsent,
   syncNow,
   triagePost,
   updateContact,
@@ -83,6 +86,7 @@ const ACCOUNTS_KEY = ['accounts'];
 const CONNECTION_KEY = ['connection'];
 const BRIEFINGS_KEY = ['briefings'];
 const USAGE_KEY = ['usage'];
+const MCP_CONSENT_KEY = ['mcp-consent'];
 const contactListKey = [CONTACTS_KEY, 'list'];
 const contactKey = (contactId: string) => [CONTACTS_KEY, 'detail', contactId];
 const commentsKey = (postId: string) => [COMMENTS_KEY, postId];
@@ -119,6 +123,22 @@ function useInvalidate() {
   const queryClient = useQueryClient();
   return (...keys: readonly (readonly string[])[]) =>
     Promise.all(keys.map((queryKey) => queryClient.invalidateQueries({ queryKey })));
+}
+
+export function useBilling() {
+  return useQuery({ queryKey: ['billing'], queryFn: ({ signal }) => fetchBilling(signal) });
+}
+
+export function useMcpConsent() {
+  return useQuery({ queryKey: MCP_CONSENT_KEY, queryFn: ({ signal }) => fetchMcpConsent(signal) });
+}
+export function useSetMcpConsent() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: setMcpConsent,
+    onSuccess: (consent) => queryClient.setQueryData(MCP_CONSENT_KEY, consent),
+    onError: () => queryClient.invalidateQueries({ queryKey: MCP_CONSENT_KEY }),
+  });
 }
 
 /** Whether the API can be reached, and what it is set up for. */

@@ -19,8 +19,26 @@ describe('readConfig', () => {
   );
 
   it('uses Postgres when DATABASE_URL is set', () => {
-    expect(readConfig({ DATABASE_URL: url }).database).toEqual({ kind: 'postgres', url });
+    expect(readConfig({ DATABASE_URL: url }).database).toEqual({
+      kind: 'postgres',
+      url,
+      schemaName: 'social_crm',
+    });
   });
+
+  it('uses the direct connection only for programs that need one', () => {
+    const env = { DATABASE_URL: `${url}?a`, DATABASE_DIRECT_URL: `${url}?b`, DB_SCHEMA: 'crm_test' };
+    const target = { kind: 'postgres', schemaName: 'crm_test' };
+    expect(readDatabaseConfig(env)).toEqual({ ...target, url: `${url}?a` });
+    expect(readDatabaseConfig(env, { keepsSettings: true })).toEqual({ ...target, url: `${url}?b` });
+    const { DATABASE_URL } = env;
+    expect(readDatabaseConfig({ DATABASE_URL }, { keepsSettings: true })).toMatchObject({ url: `${url}?a` });
+  });
+
+  it.each(['public', 'auth', 'storage', 'supabase_migrations', 'pg_temp', 'a"b', 'Public'])(
+    'never works in the schema %j, which is not its own',
+    (DB_SCHEMA) => expect(() => readConfig({ DATABASE_URL: url, DB_SCHEMA })).toThrow(/DB_SCHEMA/),
+  );
 
   it.each([
     [undefined, 3],
@@ -306,5 +324,95 @@ describe('AI and briefings', () => {
     expect(attempt).toThrow(ConfigError);
     expect(attempt).toThrow(name);
     expect(attempt).not.toThrow(KEY);
+  });
+});
+
+describe('AUTH_MODE=supabase', () => {
+  const supabase = { AUTH_MODE: 'supabase', SUPABASE_URL: 'https://abc.supabase.co/' };
+  const stripe = {
+    ...supabase,
+    STRIPE_SECRET_KEY: 'sk_test_SECRET-VALUE',
+    STRIPE_WEBHOOK_SECRET: 'whsec_SECRET-VALUE',
+    STRIPE_PRICE_CREATOR_MONTHLY: 'price_new, price_old',
+    STRIPE_PRICE_BUSINESS_MONTHLY: 'price_business',
+  };
+  const messageOf = (env: Record<string, string>): string => {
+    try {
+      readConfig(env);
+      return '';
+    } catch (error) {
+      expect(error).toBeInstanceOf(ConfigError);
+      return error instanceof Error ? error.message : '';
+    }
+  };
+
+  it('is off unless asked for, and then needs a project', () => {
+    expect(readConfig({ SUPABASE_URL: supabase.SUPABASE_URL })).toMatchObject({
+      auth: { mode: 'local' },
+      billing: { provider: 'mock' },
+    });
+    expect(readConfig(supabase)).toMatchObject({
+      auth: { mode: 'supabase', url: 'https://abc.supabase.co' },
+      billing: { provider: 'mock' },
+    });
+    expect(messageOf({ AUTH_MODE: 'supabase' })).toMatch(/needs SUPABASE_URL/);
+    expect(messageOf({ AUTH_MODE: 'other' })).toMatch(/AUTH_MODE/);
+  });
+
+  it('may listen to other devices without a token, because everybody signs in', () => {
+    expect(readConfig({ ...supabase, API_HOST: '0.0.0.0' }).host).toBe('0.0.0.0');
+    expect(messageOf({ ...supabase, MOBILE_API_TOKEN: 'SECRET-VALUE-0123456789-abcdefghijkl' })).toMatch(
+      /only for AUTH_MODE=local/,
+    );
+  });
+
+  it.each([
+    ['http://abc.supabase.co', /https/],
+    ['https://abc.supabase.co/auth/v1', /path/],
+  ])('refuses SUPABASE_URL=%s', (SUPABASE_URL, message) => {
+    expect(messageOf({ ...supabase, SUPABASE_URL })).toMatch(message);
+  });
+
+  it('refuses a secret key where the public one belongs', () => {
+    const message = messageOf({ ...supabase, SUPABASE_PUBLISHABLE_KEY: 'sb_secret_SECRET-VALUE' });
+    expect(message).toMatch(/publishable/);
+    expect(message).not.toContain('SECRET-VALUE');
+  });
+
+  it('refuses a schedule that has one time zone for everybody', () => {
+    expect(messageOf({ ...supabase, BRIEFING_SCHEDULE_ENABLED: 'true' })).toMatch(/BRIEFING_SCHEDULE/);
+  });
+
+  it('keeps its data apart from that of a personal installation', () => {
+    const { database } = readConfig(supabase);
+    expect(database.kind === 'pglite' && database.dataDir).toMatch(/pglite-supabase$/);
+  });
+
+  it('reads what is for sale', () => {
+    expect(readConfig(stripe).billing).toEqual({
+      provider: 'stripe',
+      secretKey: 'sk_test_SECRET-VALUE',
+      webhookSecret: 'whsec_SECRET-VALUE',
+      prices: {
+        creator: { month: ['price_new', 'price_old'], year: [] },
+        business: { month: ['price_business'], year: [] },
+        x_pack: { month: [], year: [] },
+        extra_whatsapp: { month: [], year: [] },
+      },
+    });
+    // On a personal installation nothing is.
+    expect(readConfig({ ...stripe, AUTH_MODE: 'local' }).billing).toEqual({ provider: 'mock' });
+  });
+
+  it.each([
+    [{ STRIPE_WEBHOOK_SECRET: '' }, /STRIPE_WEBHOOK_SECRET/],
+    [{ STRIPE_SECRET_KEY: 'pk_test_SECRET-VALUE' }, /STRIPE_SECRET_KEY/],
+    [{ STRIPE_PRICE_CREATOR_MONTHLY: '' }, /STRIPE_PRICE_CREATOR_MONTHLY/],
+    [{ STRIPE_PRICE_CREATOR_ANNUAL: 'prod_1' }, /STRIPE_PRICE_CREATOR_ANNUAL/],
+    [{ STRIPE_PRICE_X_PACK_MONTHLY: 'price_old' }, /more than once/],
+  ])('refuses half a shop: %j', (change, message) => {
+    const text = messageOf({ ...stripe, ...change });
+    expect(text).toMatch(message);
+    expect(text).not.toContain('SECRET-VALUE');
   });
 });

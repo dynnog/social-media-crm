@@ -31,8 +31,8 @@ import {
   type UnifiedPost,
   type UsageRepository,
 } from '@social-crm/core';
-import type { Quotas } from '../quotas.js';
 import { parseInput } from './parse-input.js';
+import type { PlanService } from './plan.service.js';
 import { createXBudget } from './x-budget.js';
 
 export interface CommentService {
@@ -53,7 +53,8 @@ export interface CommentService {
    * contacting the platform with `PlatformMismatchError` if the account is on
    * another platform, or `ReplyNotSupportedError` (which carries the post's
    * `externalUrl`) if the post can only be answered on the platform itself, or
-   * `ReplyLinkBlockedError` if it is an X reply with a link and those are turned off.
+   * `ReplyLinkBlockedError` if it is an X reply with a link and those are turned off, or
+   * `PlanLimitError` if the user's plan no longer covers the account.
    *
    * Calling again with the same `idempotencyKey` never publishes twice. If the
    * reply is already out, it returns that reply, first storing it if that failed
@@ -74,11 +75,11 @@ export function createCommentService(deps: {
   outbox: ReplyOutboxRepository;
   adapters: AdapterRegistry;
   usage: UsageRepository;
-  quotas: Pick<Quotas, 'xSpend' | 'xReplyLinks'>;
+  plans: PlanService;
   now: () => Date;
   reportError: (error: unknown) => void;
 }): CommentService {
-  const { outbox, quotas } = deps;
+  const { outbox, plans } = deps;
   /**
    * Published replies that the outbox could not record. If the database fails at
    * that moment, a retry still finds the reply here.
@@ -116,10 +117,10 @@ export function createCommentService(deps: {
     { parentCommentId }: ReplyRequest,
   ): Promise<UnifiedComment> {
     unrecorded.set(attemptId, reply);
-    await outbox.markSent(attemptId, reply);
+    await outbox.markSent(userId, attemptId, reply);
     unrecorded.delete(attemptId);
-    await deps.comments.saveMany([reply]);
-    await outbox.markCompleted(attemptId);
+    await deps.comments.saveMany(userId, [reply]);
+    await outbox.markCompleted(userId, attemptId);
     await noteInteraction(userId, reply, parentCommentId);
     return reply;
   }
@@ -157,7 +158,7 @@ export function createCommentService(deps: {
       if (!post) throw new NotFoundError('post', postId);
       const [rows, unanswered] = await Promise.all([
         deps.comments.listForPost({ userId, postId, after, limit: limit + 1 }),
-        deps.posts.countUnanswered([postId]),
+        deps.posts.countUnanswered(userId, [postId]),
       ]);
       return {
         ...toPage(rows, limit, (row) => ({ timestamp: row.publishedAt, id: row.id })),
@@ -201,6 +202,8 @@ export function createCommentService(deps: {
         throw new NotFoundError('comment', parentCommentId);
       }
       assertCanReply(account, post);
+      const quotas = await plans.limitsOf(userId);
+      await plans.assertUsable(account, quotas);
       const link = post.platform === 'x' && !quotas.xReplyLinks ? findLink(body) : null;
       if (link !== null) throw new ReplyLinkBlockedError(link);
 
@@ -232,8 +235,10 @@ export function createCommentService(deps: {
             ? error
             : new ReplyOutcomeUnknownError(post, { cause: error });
         }
-        await outbox.markFailed(attemptId, error.code);
-        if (error instanceof AuthExpiredError) await deps.accounts.setStatus(account.id, 'expired');
+        await outbox.markFailed(userId, attemptId, error.code);
+        if (error instanceof AuthExpiredError) {
+          await deps.accounts.setStatus(userId, account.id, 'expired');
+        }
         throw error;
       }
       return record(userId, attemptId, reply, request);

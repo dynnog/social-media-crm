@@ -3,9 +3,9 @@ import {
   AuthExpiredError,
   OAuthRejectedError,
   PLATFORM_LABELS,
+  VaultError,
   type AccessTokenProvider,
   type AccountRepository,
-  type AuthorizedAccount,
   type ConnectedAccount,
   type OAuthProvider,
   type OAuthProviderName,
@@ -30,7 +30,7 @@ const RENEW_BEFORE: Record<OAuthProviderName, number> = {
 export interface CredentialStore {
   accessTokenFor: AccessTokenProvider;
   seal(
-    account: Pick<AuthorizedAccount, 'platform' | 'platformAccountId'>,
+    account: Pick<ConnectedAccount, 'userId' | 'platform' | 'platformAccountId'>,
     tokens: OAuthTokens,
   ): Promise<StoredCredentials>;
 }
@@ -39,6 +39,11 @@ export function createCredentialStore(deps: {
   accounts: AccountRepository;
   vault: TokenVault;
   providers: readonly OAuthProvider[];
+  /**
+   * Whether tokens still open that do not say whose they are, as they were stored before there
+   * was more than one user. Each is stored in the new way when it is renewed.
+   */
+  acceptsTokensWithoutOwner: boolean;
   now: () => Date;
 }): CredentialStore {
   const { accounts, vault, now } = deps;
@@ -48,9 +53,22 @@ export function createCredentialStore(deps: {
    */
   const inFlight = new Map<string, Promise<string>>();
 
-  type Owner = Pick<AuthorizedAccount, 'platform' | 'platformAccountId'>;
-  const contextOf = (account: Owner, kind: 'access' | 'refresh') =>
+  type Owner = Pick<ConnectedAccount, 'userId' | 'platform' | 'platformAccountId'>;
+  type Kind = 'access' | 'refresh';
+  const oldContextOf = (account: Owner, kind: Kind) =>
     `${account.platform}:${account.platformAccountId}:${kind}`;
+  /** With the user, so that a token copied to somebody else's account does not open there. */
+  const contextOf = (account: Owner, kind: Kind) =>
+    `${account.userId}:${oldContextOf(account, kind)}`;
+
+  async function open(sealed: string, account: Owner, kind: Kind): Promise<string> {
+    try {
+      return await vault.decrypt(sealed, contextOf(account, kind));
+    } catch (error) {
+      if (!deps.acceptsTokensWithoutOwner || !(error instanceof VaultError)) throw error;
+      return vault.decrypt(sealed, oldContextOf(account, kind));
+    }
+  }
 
   const seal: CredentialStore['seal'] = async (account, tokens) => ({
     encryptedAccessToken: await vault.encrypt(tokens.accessToken, contextOf(account, 'access')),
@@ -61,12 +79,9 @@ export function createCredentialStore(deps: {
   });
 
   async function load(account: ConnectedAccount): Promise<string> {
-    const stored = await accounts.findCredentials(account.id);
+    const stored = await accounts.findCredentials(account.userId, account.id);
     if (!stored) throw new AuthExpiredError(account.platform, account.id);
-    const accessToken = await vault.decrypt(
-      stored.encryptedAccessToken,
-      contextOf(account, 'access'),
-    );
+    const accessToken = await open(stored.encryptedAccessToken, account, 'access');
     if (stored.tokenExpiresAt === null) return accessToken;
 
     const remaining = Date.parse(stored.tokenExpiresAt) - now().getTime();
@@ -75,7 +90,7 @@ export function createCredentialStore(deps: {
 
     const refreshToken =
       stored.encryptedRefreshToken &&
-      (await vault.decrypt(stored.encryptedRefreshToken, contextOf(account, 'refresh')));
+      (await open(stored.encryptedRefreshToken, account, 'refresh'));
     let renewed: OAuthTokens;
     try {
       if (!provider) throw new OAuthRejectedError(`No ${PLATFORM_LABELS[account.platform]} login is configured`);
@@ -95,7 +110,7 @@ export function createCredentialStore(deps: {
     }
     // Saved before it is used, and never ignored if that fails: X has already cancelled
     // the refresh token that is still in the database.
-    await accounts.saveCredentials(account.id, await seal(account, renewed));
+    await accounts.saveCredentials(account.userId, account.id, await seal(account, renewed));
     return renewed.accessToken;
   }
 

@@ -1,15 +1,16 @@
 import {
   getUsageInputSchema,
   toCents,
+  WATCHLIST_TAG,
   type AccountRepository,
   type ContactRepository,
   type GetUsageInput,
   type UsageOverview,
   type UsageRepository,
 } from '@social-crm/core';
-import type { Quotas } from '../quotas.js';
 import { parseInput } from './parse-input.js';
 import { localClock, monthOf, startOfNextMonth } from './periods.js';
+import type { PlanService } from './plan.service.js';
 import { followingImportOf, xSpendOf } from './x-budget.js';
 
 export interface UsageService {
@@ -21,18 +22,19 @@ export function createUsageService(deps: {
   accounts: AccountRepository;
   contacts: ContactRepository;
   usage: UsageRepository;
-  quotas: Quotas;
+  plans: PlanService;
   /** Whose day counts for briefings. */
   timeZone: string | undefined;
   now: () => Date;
 }): UsageService {
-  const { accounts, contacts, usage, quotas, now } = deps;
+  const { accounts, contacts, usage, plans, now } = deps;
   return {
     async getUsage(input) {
       const { userId } = parseInput(getUsageInputSchema, input);
       const at = now();
-      const xAccounts = (await accounts.list(userId)).filter(({ platform }) => platform === 'x');
-      const [spending, watched, briefings, drafts] = await Promise.all([
+      const [quotas, all] = await Promise.all([plans.limitsOf(userId), accounts.list(userId)]);
+      const xAccounts = all.filter(({ platform }) => platform === 'x');
+      const [spending, watched, allContacts, watchedContacts, briefings, drafts] = await Promise.all([
         Promise.all(
           xAccounts.map(async (account) => ({
             connectedAccountId: account.id,
@@ -41,6 +43,8 @@ export function createUsageService(deps: {
           })),
         ),
         contacts.listWatchedHandles(userId, 'x'),
+        contacts.count({ userId }),
+        contacts.count({ userId, tag: WATCHLIST_TAG }),
         usage.get({
           userId,
           meter: 'manual_briefing',
@@ -57,6 +61,9 @@ export function createUsageService(deps: {
           watchedLimit: quotas.xWatchlistAccounts,
           replyLinksAllowed: quotas.xReplyLinks,
         },
+        connectedAccounts: { limit: quotas.connectedAccounts, used: all.length },
+        contacts: { limit: quotas.contacts, used: allContacts },
+        watchedContacts: { limit: quotas.watchedContacts, used: watchedContacts },
         manualBriefings: {
           limit: quotas.manualBriefingsPerDay,
           left: Math.max(quotas.manualBriefingsPerDay - briefings, 0),

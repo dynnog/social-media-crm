@@ -1,16 +1,17 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { createBearerCheck } from '@social-crm/api/access-token';
 
 const MAX_BODY_BYTES = 64 * 1024;
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 
 export interface McpHttpOptions {
   /** Called for every request, because none of them share any state. */
-  createMcpServer: () => McpServer;
-  /** What clients send as `Authorization: Bearer <token>`. */
-  authToken: string;
+  createMcpServer: (userId: string) => McpServer;
+  /** Whom the `Authorization` header of a request belongs to. `null` for nobody. */
+  authenticate: (authorization: string | undefined) => Promise<string | null>;
+  /** What to tell those without a valid token. */
+  tokenHint?: string | undefined;
   /** Names of this server besides localhost, for example that of a tunnel. */
   allowedHosts?: readonly string[] | undefined;
   reportError?: ((error: unknown) => void) | undefined;
@@ -49,12 +50,11 @@ const fail = (
  * It keeps no sessions, so every request stands for itself and a restart breaks nothing.
  */
 export function createMcpHttpServer(options: McpHttpOptions): Server {
-  const { reportError = () => {} } = options;
+  const { reportError = () => {}, tokenHint = 'Send your token as a bearer token.' } = options;
   const allowedHosts = new Set([
     ...LOCAL_HOSTS,
     ...(options.allowedHosts ?? []).map((host) => host.toLowerCase()),
   ]);
-  const isAuthorized = createBearerCheck(options.authToken);
 
   const isAllowedHost = (host: string | undefined): boolean => {
     const name = host === undefined ? null : hostnameOf(host);
@@ -83,17 +83,16 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
       return send(response, 200, { status: 'ok' });
     }
     if (path !== '/mcp') return fail(response, 404, 'Not found. MCP is at /mcp.');
-    if (!isAuthorized(request.headers.authorization)) {
-      return fail(response, 401, 'Send the MCP_AUTH_TOKEN as a bearer token.', {
-        'www-authenticate': 'Bearer',
-      });
+    const userId = await options.authenticate(request.headers.authorization);
+    if (userId === null) {
+      return fail(response, 401, tokenHint, { 'www-authenticate': 'Bearer' });
     }
     // GET and DELETE belong to sessions.
     if (request.method !== 'POST') {
       return fail(response, 405, 'Only POST is supported.', { allow: 'POST' });
     }
 
-    const server = options.createMcpServer();
+    const server = options.createMcpServer(userId);
     const transport = new StreamableHTTPServerTransport({
       enableJsonResponse: true,
       maxRequestBodySize: MAX_BODY_BYTES,

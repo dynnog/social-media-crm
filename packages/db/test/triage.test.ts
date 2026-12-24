@@ -53,7 +53,7 @@ const comment = (post: string, { key, at, isOwn = false, parent, handle }: Entry
   publishedAt: `2026-02-01T12:${String(at).padStart(2, '0')}:00.000Z`,
 });
 const store = (post: string, ...entries: Entry[]) =>
-  repositories.comments.saveMany(entries.map((entry) => comment(post, entry)));
+  repositories.comments.saveMany(SEED_USER_ID, entries.map((entry) => comment(post, entry)));
 const find = async (id: string) => {
   const post = (await repositories.posts.listFeed(ALL)).find((candidate) => candidate.id === id);
   if (!post) throw new Error('No such post');
@@ -117,7 +117,7 @@ describe('unanswered comments', () => {
   ])('with %s: %i', async (_name, expected, entries) => {
     await store(owned, ...entries);
     expect((await find(owned)).unansweredCount).toBe(expected);
-    expect((await repositories.posts.countUnanswered([owned])).get(owned) ?? 0).toBe(expected);
+    expect((await repositories.posts.countUnanswered(SEED_USER_ID, [owned])).get(owned) ?? 0).toBe(expected);
     expect(await needingReply()).toEqual(expected > 0 ? [owned] : []);
   });
 
@@ -185,7 +185,7 @@ describe('marking a post as handled', () => {
     await repositories.posts.markTriaged(SEED_USER_ID, owned);
     const post = await repositories.posts.find(SEED_USER_ID, owned);
     if (!post) throw new Error('No post');
-    await repositories.posts.saveMany([post]);
+    await repositories.posts.saveMany(SEED_USER_ID, [post]);
     expect(await needingReply()).toEqual([mention]);
   });
 

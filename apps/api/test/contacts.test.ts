@@ -492,7 +492,7 @@ describe('needs reply', () => {
     const [example] = (await thread(post.id)).items;
     if (!example) throw new Error('No comment');
     const { contact: _contact, ...comment } = example;
-    await repositories.comments.saveMany([
+    await repositories.comments.saveMany(SEED_USER_ID, [
       { ...comment, id: stableId('comment', 'new'), platformCommentId: 'new', isOwn: false },
     ]);
     const after = await waiting();

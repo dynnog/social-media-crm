@@ -11,9 +11,10 @@ export interface Settings {
   notificationsEnabled: boolean;
 }
 
-/** What each simulator calls the computer it runs on. */
+/** The address the app was built with, or what each simulator calls the computer it runs on. */
 export const DEFAULT_BASE_URL =
-  Platform.OS === 'android' ? 'http://10.0.2.2:4000' : 'http://localhost:4000';
+  process.env.EXPO_PUBLIC_API_URL?.replace(/\/+$/, '') ||
+  (Platform.OS === 'android' ? 'http://10.0.2.2:4000' : 'http://localhost:4000');
 
 const KEYS = {
   baseUrl: 'api-base-url',

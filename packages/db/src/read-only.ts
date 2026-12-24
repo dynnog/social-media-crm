@@ -1,18 +1,12 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { max } from 'drizzle-orm';
-import { readMigrationFiles } from 'drizzle-orm/migrator';
-import { bigint, pgSchema } from 'drizzle-orm/pg-core';
-import {
-  createDatabase,
-  migrationsFolder,
-  type CrmDatabase,
-  type DatabaseConnection,
-} from './client.js';
+import { sql } from 'drizzle-orm';
+import { createDatabase, type CrmDatabase, type DatabaseConnection } from './client.js';
 import { connectPglite } from './local.js';
+import { isUpToDate } from './migrate.js';
 
 export type DatabaseTarget =
-  | { kind: 'postgres'; url: string }
+  | { kind: 'postgres'; url: string; schemaName: string }
   | { kind: 'pglite'; dataDir: string };
 
 /** The database is missing or out of date. Shown to the user as it is. */
@@ -20,28 +14,13 @@ export class DatabaseNotReadyError extends Error {
   override readonly name = 'DatabaseNotReadyError';
 }
 
-/** Drizzle's own record of the migrations it applied. */
-const appliedMigrations = pgSchema('drizzle').table('__drizzle_migrations', {
-  createdAt: bigint('created_at', { mode: 'number' }),
-});
-
-/** Whether Postgres said that a table or its schema does not exist. */
-function isMissingTable(error: unknown): boolean {
-  for (let current = error; current instanceof Error; current = current.cause) {
-    if ('code' in current && (current.code === '42P01' || current.code === '3F000')) return true;
-  }
-  return false;
-}
-
-async function isUpToDate(db: CrmDatabase): Promise<boolean> {
-  const newest = readMigrationFiles({ migrationsFolder }).at(-1)?.folderMillis ?? 0;
-  try {
-    const [row] = await db.select({ latest: max(appliedMigrations.createdAt) }).from(appliedMigrations);
-    return (row?.latest ?? 0) >= newest;
-  } catch (error) {
-    if (isMissingTable(error)) return false;
-    throw error;
-  }
+/** Poolers can drop settings of a connection, and then nothing would stop a change. */
+async function refusesChanges(db: CrmDatabase): Promise<boolean> {
+  const rows: unknown = await db.execute(
+    sql`select current_setting('transaction_read_only') as "value"`,
+  );
+  // One driver returns the rows, the other an object with them.
+  return JSON.stringify(rows).includes('"value":"on"');
 }
 
 /**
@@ -60,8 +39,14 @@ export async function openReadOnlyDatabase(target: DatabaseTarget): Promise<Data
     ? await connectPglite(target.dataDir, async (pglite) => {
         await pglite.exec('SET default_transaction_read_only = on');
       })
-    : createDatabase(target.url, { readOnly: true });
+    : createDatabase(target.url, { schemaName: target.schemaName, readOnly: true });
   try {
+    if (!(await refusesChanges(connection.db))) {
+      throw new DatabaseNotReadyError(
+        'This connection does not stay read-only, probably because of a pooler in transaction ' +
+          'mode. Set DATABASE_DIRECT_URL to a direct or session connection.',
+      );
+    }
     if (await isUpToDate(connection.db)) return connection;
     const command = isPglite ? 'pnpm dev` once' : 'pnpm db:migrate`';
     throw new DatabaseNotReadyError(`The database is out of date. Run \`${command} to update it.`);

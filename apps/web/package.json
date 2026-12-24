@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@social-crm/core": "workspace:*",
+    "@supabase/auth-js": "^2.121.0",
     "@tanstack/react-query": "^5.108.9",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-notification": "^2.8.1",

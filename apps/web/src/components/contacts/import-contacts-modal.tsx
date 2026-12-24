@@ -1,13 +1,27 @@
 import { MAX_LINKEDIN_CSV_BYTES, MAX_X_FOLLOWING } from '@social-crm/core';
+import Link from 'next/link';
 import { useState } from 'react';
 import { useAccounts, useImportLinkedIn, useImportXFollowing, useUsage } from '../../lib/queries';
-import { Button, Drawer, FIELD, Pill } from '../ui';
+import { Button, Drawer, ErrorText, FIELD, Pill } from '../ui';
 
 const DEFAULT_X_LIMIT = 50;
 const RESULT = 'rounded-lg border border-line bg-own p-3 text-sm';
 
 const countOf = (amount: number, one: string, many: string): string =>
   `${amount} ${amount === 1 ? one : many}`;
+
+function OverLimit({ count }: { count: number }) {
+  if (count === 0) return null;
+  return (
+    <>
+      {' '}
+      Your plan has no room for {count} more.{' '}
+      <Link href="/settings" className="font-semibold underline underline-offset-4">
+        See plans
+      </Link>
+    </>
+  );
+}
 
 function LinkedInImport() {
   const upload = useImportLinkedIn();
@@ -49,7 +63,8 @@ function LinkedInImport() {
       </div>
       {(isTooLarge || upload.isError) && (
         <p role="alert" className="text-sm text-danger">
-          {isTooLarge ? 'This file is larger than 2 MB.' : upload.error?.message}
+          {isTooLarge && 'This file is larger than 2 MB.'}
+          {!isTooLarge && upload.error && <ErrorText error={upload.error} />}
         </p>
       )}
       <Button
@@ -65,6 +80,7 @@ function LinkedInImport() {
             {countOf(result.imported, 'contact', 'contacts')} imported, {result.skipped} skipped
             because you already have them
             {result.invalid > 0 && `, ${result.invalid} without a usable profile link`}.
+            <OverLimit count={result.overLimit} />
           </p>
         )}
       </div>
@@ -165,7 +181,7 @@ function XFollowingImport() {
       )}
       {importing.isError && (
         <p role="alert" className="text-sm text-danger">
-          {importing.error.message}
+          <ErrorText error={importing.error} />
         </p>
       )}
       <Button
@@ -180,6 +196,7 @@ function XFollowingImport() {
           <p className={RESULT}>
             {countOf(result.imported, 'contact', 'contacts')} imported, {result.skipped} skipped
             because you already have them.
+            <OverLimit count={result.overLimit} />
             {result.budgetLimited &&
               ' Your spending limit for X left no room for more.'}
           </p>

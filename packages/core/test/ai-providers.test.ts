@@ -233,6 +233,10 @@ describe('AnthropicAiProvider', () => {
     // The model has no use for ids or links.
     expect(json).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/);
     expect(json).not.toContain('https://');
+    // Nor for these, which agents may not be allowed to read in its text.
+    expect(data).not.toHaveProperty('accountCount');
+    expect(data).not.toHaveProperty('lastSyncedAt');
+    expect(data).toHaveProperty('hasAccounts', true);
   });
 
   it('asks for drafts with the limits, apart from the untrusted source', async () => {

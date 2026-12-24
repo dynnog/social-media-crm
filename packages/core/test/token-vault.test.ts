@@ -72,12 +72,20 @@ describe('redactSecrets', () => {
     '{"TOKEN_ENCRYPTION_KEY": "SECRET123"}',
     'MOBILE_API_TOKEN=SECRET123',
     '/api/oauth/x/callback?state=SECRET123&code=SECRET123',
+    'STRIPE_SECRET_KEY=SECRET123',
+    'Invalid API Key provided: sk_test_SECRET123SECRET123',
+    'signed with whsec_SECRET123SECRET123',
+    'stripe-signature: t=1,v1=SECRET123',
+    'the token ucrm_mcp_SECRET123-SECRET123 of an agent',
+    'session eyJSECRET123.eyJSECRET123.SECRET123 is over',
+    'connect to postgres://postgres.abc:SECRET123@db.example.com:5432/postgres failed',
+    'DATABASE_DIRECT_URL=postgres://a:SECRET123@localhost/x',
   ])('cleans %s', (text) => {
     expect(redactSecrets(text)).not.toContain('SECRET123');
   });
 
   it('leaves ordinary text alone', () => {
-    const text = '{"code":"NOT_FOUND","state":"CA"} The basic plan has no bearer tokens';
+    const text = '{"code":"NOT_FOUND","state":"CA"} The basic plan has no bearer tokens, see https://example.com:8443/a@b and risk_level';
     expect(redactSecrets(text)).toBe(text);
   });
 });

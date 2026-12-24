@@ -1,4 +1,4 @@
-/** Runs the API locally, on mock adapters unless ADAPTER_MODE=live. Start it with `pnpm dev`. */
+/** Runs the API, on mock adapters unless ADAPTER_MODE=live. Start it with `pnpm dev`. */
 import { createServer } from 'node:net';
 import { createFetchClient, VaultError } from '@social-crm/core';
 import {
@@ -6,6 +6,7 @@ import {
   DatabaseInUseError,
   createRepositories,
   ensureLocalUser,
+  isUpToDate,
   openLocalDatabase,
   SEED_USER_ID,
   seedDatabase,
@@ -28,11 +29,19 @@ function assertPortFree(port: number, host: string): Promise<void> {
   });
 }
 
-async function openDatabase({ database, platforms }: Config): Promise<DatabaseConnection> {
+async function openDatabase({ auth, database, platforms }: Config): Promise<DatabaseConnection> {
   const connection =
     database.kind === 'postgres'
-      ? createDatabase(database.url)
+      ? createDatabase(database.url, { schemaName: database.schemaName })
       : await openLocalDatabase(database.dataDir);
+  if (database.kind === 'postgres' && !(await isUpToDate(connection.db))) {
+    await connection.close();
+    throw new ConfigError(
+      `The schema "${database.schemaName}" in the database is missing or out of date. Run \`pnpm db:migrate\`.`,
+    );
+  }
+  // Everybody is added when they sign in.
+  if (auth.mode === 'supabase') return connection;
   // Demo data is only for the mock platforms, and only in the built-in database.
   if (platforms.mode === 'live') await ensureLocalUser(connection.db);
   else if (database.kind === 'pglite') await seedDatabase(connection.db);
@@ -79,7 +88,9 @@ const services = createRuntime({
 });
 const app = await buildServer({
   services,
-  userId: SEED_USER_ID,
+  ...(config.auth.mode === 'supabase'
+    ? { authenticate: services.auth.authenticate }
+    : { userId: SEED_USER_ID }),
   allowedOrigins: config.allowedOrigins,
   callbackHosts: callbackHostsOf(config),
   mobileToken: config.mobileToken,
@@ -112,7 +123,12 @@ if (config.briefingSchedule.enabled) {
   });
 }
 const source =
-  config.database.kind === 'pglite' ? `PGlite in ${config.database.dataDir}` : 'DATABASE_URL';
+  config.database.kind === 'pglite'
+    ? `PGlite in ${config.database.dataDir}`
+    : `DATABASE_URL, schema ${config.database.schemaName}`;
 console.log(
-  `API ready at http://${config.host}:${config.port} (${config.platforms.mode} mode, ${config.ai.provider} AI, database: ${source})`,
+  `API ready at http://${config.host}:${config.port} (${config.platforms.mode} mode, ${config.auth.mode} login, ${config.ai.provider} AI, database: ${source})`,
 );
+if (config.auth.mode === 'supabase' && config.billing.provider === 'mock') {
+  console.log('There is no STRIPE_SECRET_KEY, so nobody can buy a plan.');
+}

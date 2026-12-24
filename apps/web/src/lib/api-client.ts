@@ -2,6 +2,8 @@ import {
   accountOverviewSchema,
   aiBriefingSchema,
   apiErrorSchema,
+  billingLinkSchema,
+  billingStatusSchema,
   briefingPageSchema,
   capabilitiesSchema,
   commentThreadSchema,
@@ -12,6 +14,9 @@ import {
   feedPostSchema,
   feedSelectionResultSchema,
   linkedInImportResultSchema,
+  mcpConsentSchema,
+  mcpTokenListSchema,
+  newMcpTokenSchema,
   repurposeResultSchema,
   syncReportSchema,
   unifiedCommentSchema,
@@ -19,11 +24,14 @@ import {
   xFollowingImportResultSchema,
   type AccountOverview,
   type AiBriefing,
+  type BillingLink,
+  type BillingStatus,
   type Capabilities,
   type CommentThread,
   type ContactDetail,
   type ContactPage,
   type CrmContact,
+  type CreateCheckoutInput,
   type CrmContactHandle,
   type FeedPage,
   type FeedPost,
@@ -31,6 +39,9 @@ import {
   type FeedSourceType,
   type ImportXFollowingInput,
   type LinkedInImportResult,
+  type McpConsent,
+  type McpToken,
+  type NewMcpToken,
   type OAuthProviderName,
   type Page,
   type PipelineStage,
@@ -45,6 +56,7 @@ import {
   type XFollowingImportResult,
 } from '@social-crm/core';
 import { z } from 'zod';
+import { getAccessToken, renewAccessToken } from './auth';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
 const TIMEOUT_MS = 15_000;
@@ -78,6 +90,21 @@ export class ApiError extends Error {
   }
 }
 
+/** Sends a request as whoever is signed in, if there are logins. */
+async function send(path: string, init: RequestInit): Promise<Response> {
+  const sendWith = (token: string | null) => {
+    const headers = new Headers(init.headers);
+    if (token) headers.set('authorization', `Bearer ${token}`);
+    return fetch(`${API_URL}${path}`, { ...init, headers });
+  };
+  const token = await getAccessToken();
+  const response = await sendWith(token);
+  if (response.status !== 401 || !token) return response;
+  // Refused before anything was done, so this can be sent again, whatever it is.
+  const renewed = await renewAccessToken();
+  return renewed ? sendWith(renewed) : response;
+}
+
 async function request<Schema extends z.ZodType>(
   path: string,
   schema: Schema,
@@ -88,7 +115,7 @@ async function request<Schema extends z.ZodType>(
   let response: Response;
   let body: unknown;
   try {
-    response = await fetch(`${API_URL}${path}`, {
+    response = await send(path, {
       ...init,
       signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
     });
@@ -160,23 +187,80 @@ const query = (params: Record<string, string | number | true | null>): string =>
   return search.toString();
 };
 
+const jsonRequest = (method: 'POST' | 'PATCH', body: object): RequestInit => ({
+  method,
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
 const accountListSchema = z.object({ items: z.array(accountOverviewSchema) });
 
-/** Leads to the platform's login page and back to this app. A link, not a request. */
+/**
+ * Leads to the platform's login page and back to this app. A link, not a request. Only for a
+ * personal installation. Elsewhere, `startLogin` says who is asking.
+ */
 export const loginUrl = (provider: OAuthProviderName): string =>
   `${API_URL}/api/oauth/${provider}/start`;
+
+export const startLogin = (provider: OAuthProviderName): Promise<BillingLink> =>
+  request(`/api/oauth/${provider}/start`, billingLinkSchema, jsonRequest('POST', {}));
+
+const loginResultSchema = z.object({
+  connectedAccountIds: z.array(z.string()),
+  leftOut: z.number(),
+});
+/** With what the platform sent back. Works once. */
+export const completeLogin = (
+  provider: OAuthProviderName,
+  result: { code?: string | undefined; state?: string | undefined },
+): Promise<z.output<typeof loginResultSchema>> =>
+  request(`/api/oauth/${provider}/complete`, loginResultSchema, jsonRequest('POST', result));
+
+export const fetchBilling = (signal?: AbortSignal): Promise<BillingStatus> =>
+  request('/api/billing/status', billingStatusSchema, { signal });
+
+export type Purchase = Pick<CreateCheckoutInput, 'plan' | 'interval' | 'addOns'>;
+/** Returns the page to pay on. */
+export const createCheckout = (purchase: Purchase): Promise<BillingLink> => {
+  const page = `${window.location.origin}/settings`;
+  return request(
+    '/api/billing/checkout',
+    billingLinkSchema,
+    jsonRequest('POST', { ...purchase, successUrl: `${page}?billing=done`, cancelUrl: page }),
+  );
+};
+
+/** Returns the page with invoices, the card, and the way to cancel. */
+export const createPortal = (): Promise<BillingLink> =>
+  request(
+    '/api/billing/portal',
+    billingLinkSchema,
+    jsonRequest('POST', { returnUrl: `${window.location.origin}/settings` }),
+  );
+
+export async function fetchMcpTokens(signal?: AbortSignal): Promise<McpToken[]> {
+  return (await request('/api/mcp/tokens', mcpTokenListSchema, { signal })).items;
+}
+export const createMcpToken = (label: string): Promise<NewMcpToken> =>
+  request('/api/mcp/tokens', newMcpTokenSchema, jsonRequest('POST', { label }));
+export const revokeMcpToken = (tokenId: string): Promise<null> =>
+  request(`/api/mcp/tokens/${encodeURIComponent(tokenId)}`, z.null(), { method: 'DELETE' });
+
+export const fetchMcpConsent = (signal?: AbortSignal): Promise<McpConsent> =>
+  request('/api/mcp/consent', mcpConsentSchema, { signal });
+/** With the version that the user was shown, or `null` to take their consent back. */
+export const setMcpConsent = (version: string | null): Promise<McpConsent> =>
+  request(
+    '/api/mcp/consent',
+    mcpConsentSchema,
+    jsonRequest('POST', version === null ? { granted: false } : { granted: true, version }),
+  );
 
 export const fetchCapabilities = (signal?: AbortSignal): Promise<Capabilities> =>
   request('/api/config/capabilities', capabilitiesSchema, { signal });
 
 export const fetchUsage = (signal?: AbortSignal): Promise<UsageOverview> =>
   request('/api/usage', usageOverviewSchema, { signal });
-
-const jsonRequest = (method: 'POST' | 'PATCH', body: object): RequestInit => ({
-  method,
-  headers: { 'content-type': 'application/json' },
-  body: JSON.stringify(body),
-});
 
 export const syncNow = (): Promise<SyncReport> =>
   request('/api/sync', syncReportSchema, jsonRequest('POST', {}), SYNC_TIMEOUT_MS);
@@ -230,19 +314,23 @@ export const updateContact = (
   contactId: string,
   values: Partial<ContactValues>,
 ): Promise<CrmContact> =>
-  request(`/api/contacts/${contactId}`, crmContactSchema, jsonRequest('PATCH', values));
+  request(`/api/contacts/${encodeURIComponent(contactId)}`, crmContactSchema, jsonRequest('PATCH', values));
 
 export const deleteContact = (contactId: string): Promise<null> =>
-  request(`/api/contacts/${contactId}`, z.null(), { method: 'DELETE' });
+  request(`/api/contacts/${encodeURIComponent(contactId)}`, z.null(), { method: 'DELETE' });
 
 /** Notes that the user has just been in touch with the contact. */
 export const recordInteraction = (contactId: string): Promise<CrmContact> =>
-  request(`/api/contacts/${contactId}/interactions`, crmContactSchema, jsonRequest('POST', {}));
+  request(
+    `/api/contacts/${encodeURIComponent(contactId)}/interactions`,
+    crmContactSchema,
+    jsonRequest('POST', {}),
+  );
 
 /** Notes the interaction and clears the follow-up. */
 export const completeFollowUp = (contactId: string): Promise<CrmContact> =>
   request(
-    `/api/contacts/${contactId}/follow-up/complete`,
+    `/api/contacts/${encodeURIComponent(contactId)}/follow-up/complete`,
     crmContactSchema,
     jsonRequest('POST', {}),
   );
@@ -263,7 +351,11 @@ export function fetchFeed(
 
 /** Marks the post's comments as handled, without a reply. */
 export const triagePost = (postId: string): Promise<FeedPost> =>
-  request(`/api/posts/${postId}/triage`, feedPostSchema, jsonRequest('POST', {}));
+  request(
+    `/api/posts/${encodeURIComponent(postId)}/triage`,
+    feedPostSchema,
+    jsonRequest('POST', {}),
+  );
 
 export function fetchComments(
   postId: string,
@@ -271,7 +363,11 @@ export function fetchComments(
   signal?: AbortSignal,
 ): Promise<CommentThread> {
   const search = query({ cursor, limit: COMMENTS_PAGE_SIZE });
-  return request(`/api/posts/${postId}/comments?${search}`, commentThreadSchema, { signal });
+  return request(
+    `/api/posts/${encodeURIComponent(postId)}/comments?${search}`,
+    commentThreadSchema,
+    { signal },
+  );
 }
 
 export function sendReply(
@@ -281,7 +377,7 @@ export function sendReply(
   idempotencyKey: string,
 ): Promise<UnifiedComment> {
   return request(
-    `/api/posts/${postId}/replies`,
+    `/api/posts/${encodeURIComponent(postId)}/replies`,
     unifiedCommentSchema,
     {
       method: 'POST',

@@ -8,7 +8,9 @@ import {
 import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { ScrollView, Switch, View } from 'react-native';
+import { AccountSettings, McpConsentSettings, PlanSettings } from '../../src/components/plan-settings';
 import { Badge, Button, Card, Field, Notice, Row, styles, Txt } from '../../src/components/ui';
+import { needsLogin } from '../../src/lib/auth';
 import { returnTracker } from '../../src/lib/interaction-return';
 import { requestNotificationPermission } from '../../src/lib/notifications';
 import { useAccounts, useConnection, useSync, useUsage } from '../../src/lib/queries';
@@ -81,22 +83,31 @@ function ConnectionSettings() {
         value={address}
         onChangeText={setAddress}
       />
-      <Txt bold>Mobile API token (optional)</Txt>
-      <Field
-        label="Mobile API token"
-        placeholder="MOBILE_API_TOKEN of the API"
-        autoCapitalize="none"
-        autoCorrect={false}
-        autoComplete="off"
-        secureTextEntry
-        value={token}
-        onChangeText={setToken}
-      />
-      <Txt size="small" tone="muted">
-        A phone needs the token, and so does the Android emulator unless the API makes an exception
-        for it. It is kept in this device's secure storage. Over http, others on the same network
-        could read it, so only use networks you trust.
-      </Txt>
+      {needsLogin() ? (
+        <Txt size="small" tone="muted">
+          Requests to this address carry your session, so only enter one that you trust. Over http,
+          others on the same network could read it.
+        </Txt>
+      ) : (
+        <>
+          <Txt bold>Mobile API token (optional)</Txt>
+          <Field
+            label="Mobile API token"
+            placeholder="MOBILE_API_TOKEN of the API"
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoComplete="off"
+            secureTextEntry
+            value={token}
+            onChangeText={setToken}
+          />
+          <Txt size="small" tone="muted">
+            A phone needs the token, and so does the Android emulator unless the API makes an
+            exception for it. It is kept in this device's secure storage. Over http, others on the
+            same network could read it, so only use networks you trust.
+          </Txt>
+        </>
+      )}
       {message !== '' && <Txt tone="danger">{message}</Txt>}
       <Row>
         <Button label="Save and connect" variant="primary" onPress={() => void save()} />
@@ -215,9 +226,12 @@ export default function SettingsScreen() {
       <Txt size="heading" bold accessibilityRole="header">
         Settings
       </Txt>
+      <AccountSettings />
+      <PlanSettings />
       <ConnectionSettings />
       <SyncSettings />
       <NotificationSettings />
+      <McpConsentSettings />
     </ScrollView>
   );
 }

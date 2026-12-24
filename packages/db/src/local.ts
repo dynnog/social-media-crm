@@ -4,7 +4,9 @@ import { drizzle } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
 import { migrationsFolder, type DatabaseConnection } from './client.js';
 import { lockDataDir } from './data-dir-lock.js';
-import * as schema from './schema.js';
+import { defineTables, LOCAL_SCHEMA } from './schema.js';
+
+const schema = defineTables(LOCAL_SCHEMA);
 
 /**
  * Opens PGlite and runs `prepare` before anyone else gets it. If either fails, everything

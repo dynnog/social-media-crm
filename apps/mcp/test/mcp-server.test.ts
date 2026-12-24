@@ -13,7 +13,7 @@ import {
 } from '@social-crm/db';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCallLimiter, createMcpServer, type McpServerOptions } from '../src/index.js';
-import { createWatchedServices, manyCalls, NOW, USER } from './support.js';
+import { agreeToShare, createWatchedServices, manyCalls, NOW, USER } from './support.js';
 
 const TOOLS = [
   'get_ai_briefing',
@@ -59,6 +59,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await connection.db.delete(schema.users);
   await seedDatabase(connection.db);
+  await agreeToShare(connection);
   ({ services, forbidden } = createWatchedServices(connection));
   reportError.mockClear();
   await connect();
@@ -513,14 +514,19 @@ describe('the limit of calls a day', () => {
 it('works with an empty database', async () => {
   await connection.db.delete(schema.users);
   for (const isKnownUser of [false, true]) {
-    if (isKnownUser) await ensureLocalUser(connection.db);
+    if (isKnownUser) {
+      await ensureLocalUser(connection.db);
+      await agreeToShare(connection);
+    }
+    // Nobody can have agreed to anything without being there.
+    const notice = isKnownUser ? {} : { metaDataExcluded: true, consentRequired: expect.any(Object) as object };
     const page = { items: [], nextCursor: null };
-    expect(await call('get_master_feed')).toEqual({ ...page, needsReplyCount: 0 });
-    expect(await call('get_unanswered_comments')).toEqual({ items: [], needsReplyCount: 0 });
-    expect(await call('get_crm_contacts')).toEqual({ ...page, tags: [] });
-    expect(await call('get_post_performance')).toEqual({ platforms: [], recentPosts: [] });
-    expect(await call('get_ai_briefing')).toEqual({ briefing: null });
-    expect(await call('get_connected_accounts')).toEqual({ items: [] });
+    expect(await call('get_master_feed')).toEqual({ ...page, needsReplyCount: 0, ...notice });
+    expect(await call('get_unanswered_comments')).toEqual({ items: [], needsReplyCount: 0, ...notice });
+    expect(await call('get_crm_contacts')).toEqual({ ...page, tags: [], ...notice });
+    expect(await call('get_post_performance')).toEqual({ platforms: [], recentPosts: [], ...notice });
+    expect(await call('get_ai_briefing')).toEqual({ briefing: null, ...notice });
+    expect(await call('get_connected_accounts')).toEqual({ items: [], ...notice });
     for (const [tool, args] of [
       ['get_crm_contact', { contactId: MAYA }],
       ['get_post_comments', { postId: MAYA }],
@@ -529,8 +535,8 @@ it('works with an empty database', async () => {
         error: { code: 'NOT_FOUND' },
       });
     }
-    expect(await read('crm://briefing/latest')).toEqual({ briefing: null });
-    expect(await read('crm://triage/unanswered')).toEqual({ items: [], needsReplyCount: 0 });
-    expect(await read('crm://contacts/follow-ups-due')).toEqual({ items: [], hasMore: false });
+    expect(await read('crm://briefing/latest')).toEqual({ briefing: null, ...notice });
+    expect(await read('crm://triage/unanswered')).toEqual({ items: [], needsReplyCount: 0, ...notice });
+    expect(await read('crm://contacts/follow-ups-due')).toEqual({ items: [], hasMore: false, ...notice });
   }
 });

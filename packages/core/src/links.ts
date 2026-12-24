@@ -4,9 +4,12 @@ const NOT_DOMAINS = new Set(
 );
 
 const WITH_SCHEME = /https?:\/\/\S+/iu;
-/** What comes before keeps out e-mail addresses and handles, what comes after the rest of a word. */
+/**
+ * What comes before keeps out e-mail addresses and handles, what comes after the rest of a word.
+ * An ending such as `.рф` can also be written as `.xn--p1ai`, the only kind with digits.
+ */
 const BARE_DOMAIN =
-  /(?:^|[^\p{L}\p{N}@._-])((?:[\p{L}\p{N}](?:[\p{L}\p{N}_-]*[\p{L}\p{N}])?\.)+(\p{L}{2,63}))(?![\p{L}\p{N}@_-])/giu;
+  /(?:^|[^\p{L}\p{N}@._-])((?:[\p{L}\p{N}](?:[\p{L}\p{N}_-]*[\p{L}\p{N}])?\.)+(\p{L}{2,63}|xn--[a-z\d-]{0,58}[a-z\d]))(?![\p{L}\p{N}@_-])/giu;
 
 /**
  * The first thing in a text that X might turn into a link, or `null`. X also links names

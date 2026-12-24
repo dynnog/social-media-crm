@@ -1,4 +1,6 @@
+import Link from 'next/link';
 import { useEffect, useId, useRef, type ComponentProps, type ReactNode } from 'react';
+import { ApiError } from '../lib/api-client';
 
 type ButtonProps = ComponentProps<'button'> & { variant?: keyof typeof VARIANTS };
 
@@ -16,6 +18,23 @@ export function Button({ variant = 'secondary', className = '', ...props }: Butt
   return <button type="button" className={`${VARIANTS[variant]} ${className}`} {...props} />;
 }
 
+/** What went wrong, and where to get a larger plan if that is the reason. */
+export function ErrorText({ error }: { error: Error }) {
+  return (
+    <>
+      {error.message}
+      {error instanceof ApiError && error.code === 'PLAN_LIMIT_REACHED' && (
+        <>
+          {' '}
+          <Link href="/settings" className="font-semibold underline underline-offset-4">
+            See plans
+          </Link>
+        </>
+      )}
+    </>
+  );
+}
+
 export function ErrorState({
   title,
   error,
@@ -29,7 +48,7 @@ export function ErrorState({
   return (
     <div role="alert" className="rounded-xl border border-line bg-surface p-6 text-center">
       <p className="font-semibold">{title}</p>
-      {error && <p className="mt-1 text-sm text-muted">{error.message}</p>}
+      {error && <p className="mt-1 text-sm text-muted"><ErrorText error={error} /></p>}
       {onRetry && (
         <Button className="mt-4" onClick={onRetry}>
           Try again

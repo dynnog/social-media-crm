@@ -250,7 +250,7 @@ describe('POST /api/contacts/import/linkedin-csv', () => {
   };
 
   it('adds each person once, without e-mail addresses or the watchlist', async () => {
-    expect(await imported(CSV)).toEqual({ imported: 2, skipped: 1, invalid: 2, totalRows: 5 });
+    expect(await imported(CSV)).toEqual({ imported: 2, skipped: 1, overLimit: 0, invalid: 2, totalRows: 5 });
     const ana = (await contacts('&q=ana-silva'))[0];
     expect(ana).toMatchObject({
       displayName: 'Ana Silva',
@@ -269,8 +269,15 @@ describe('POST /api/contacts/import/linkedin-csv', () => {
     const ana = (await contacts('&q=ana-silva'))[0];
     await repositories.contacts.update(SEED_USER_ID, ana?.id ?? '', () => ({ notes: 'Met in Oslo' }));
     const before = await contacts();
-    expect(await imported(CSV)).toEqual({ imported: 0, skipped: 3, invalid: 2, totalRows: 5 });
+    expect(await imported(CSV)).toEqual({ imported: 0, skipped: 3, overLimit: 0, invalid: 2, totalRows: 5 });
     expect(await contacts()).toEqual(before);
+  });
+
+  it('has no limit on a personal installation', async () => {
+    const rows = Array.from({ length: 40 }, (_, n) => `P${n},X,https://www.linkedin.com/in/p-${n},,,,`);
+    const csv = ['First Name,Last Name,URL,Email Address,Company,Position,Connected On', ...rows].join('\n');
+    expect(await imported(csv)).toMatchObject({ imported: 40, overLimit: 0 });
+    expect((await post('/api/contacts', { displayName: 'One more' })).statusCode).toBe(201);
   });
 
   it('never leads sync to LinkedIn, not even for a watched contact', async () => {
@@ -320,7 +327,7 @@ describe('POST /api/contacts/import/x-following', () => {
   it('adds whom the user follows, outside the feed, and leaves contacts alone', async () => {
     const maya = await repositories.contacts.find(SEED_USER_ID, MAYA);
     const fetchFollowing = vi.spyOn(x, 'fetchFollowing');
-    expect(await imported()).toEqual({ imported: 4, skipped: 1, budgetLimited: false });
+    expect(await imported()).toEqual({ imported: 4, skipped: 1, overLimit: 0, budgetLimited: false });
     expect(fetchFollowing.mock.calls[0]?.[1].limit).toBe(50);
     expect(await repositories.contacts.find(SEED_USER_ID, MAYA)).toEqual(maya);
     const coffee = (await contacts('&q=harborcoffee'))[0];
@@ -383,23 +390,23 @@ describe('POST /api/contacts/import/x-following', () => {
   ])('stops at the spending limit %s', async (_name, xSpend) => {
     await app.close();
     await start({ quotas: { xSpend } });
-    expect(await imported()).toEqual({ imported: 2, skipped: 1, budgetLimited: true });
+    expect(await imported()).toEqual({ imported: 2, skipped: 1, overLimit: 0, budgetLimited: true });
     expect(await paidFor()).toBe(3);
   });
 
   it('does not count as this month’s import if there was no money for it', async () => {
     await repositories.usage.reserve(month, { wanted: 1, minimum: 1, cap: cents(500), size: cents(500) });
-    expect(await imported()).toEqual({ imported: 0, skipped: 0, budgetLimited: true });
+    expect(await imported()).toEqual({ imported: 0, skipped: 0, overLimit: 0, budgetLimited: true });
     await repositories.usage.release(month, cents(1));
     // Sync, replies and imports share the limit, so there is only room for one.
-    expect(await imported()).toEqual({ imported: 0, skipped: 1, budgetLimited: true });
+    expect(await imported()).toEqual({ imported: 0, skipped: 1, overLimit: 0, budgetLimited: true });
     expectError(await run(), 429);
   });
 
   it('does not blame a limit that left room for everyone', async () => {
     await app.close();
     await start({ quotas: { xSpend: { perSync: cents(20), perMonth: cents(100) } } });
-    expect(await imported({ limit: 50 })).toEqual({ imported: 4, skipped: 1, budgetLimited: false });
+    expect(await imported({ limit: 50 })).toEqual({ imported: 4, skipped: 1, overLimit: 0, budgetLimited: false });
     expect(await paidFor()).toBe(5);
   });
 
@@ -409,7 +416,7 @@ describe('POST /api/contacts/import/x-following', () => {
     expectError(await run({ connectedAccountId: MISSING }), 404);
     const other = await run({ connectedAccountId: SEED_ACCOUNTS.instagramMain.id });
     expect(expectError(other, 400).code).toBe('PLATFORM_MISMATCH');
-    await repositories.accounts.setStatus(X, 'expired');
+    await repositories.accounts.setStatus(SEED_USER_ID, X, 'expired');
     expect(expectError(await run(), 409).code).toBe('AUTH_EXPIRED');
     expect(fetchFollowing).not.toHaveBeenCalled();
   });

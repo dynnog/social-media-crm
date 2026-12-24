@@ -1,10 +1,12 @@
 import {
   finishDraft,
+  MCP_META_CONSENT_VERSION,
   NOT_IN_PIPELINE,
   replyCapabilityFor,
   WATCHLIST_TAG,
   type AccountOverview,
   type AiBriefing,
+  type BillingStatus,
   type CommentThread,
   type ContactPage,
   type ContactSummary,
@@ -12,6 +14,7 @@ import {
   type FeedPage,
   type FeedPost,
   type FeedSourceType,
+  type McpConsent,
   type Platform,
   type RepurposeInput,
   type SyncReport,
@@ -133,6 +136,9 @@ export const makeBriefing = (key: string): AiBriefing => ({
 
 /** Nothing is used up. */
 export const makeUsage = (overrides: Partial<UsageOverview> = {}): UsageOverview => ({
+  connectedAccounts: { limit: null, used: 0 },
+  contacts: { limit: null, used: 0 },
+  watchedContacts: { limit: null, used: 0 },
   monthEndsAt: '2026-02-01T00:00:00.000Z',
   x: { accounts: [], capCents: 500, watched: 0, watchedLimit: 25, replyLinksAllowed: false },
   manualBriefings: { limit: 1, left: 1 },
@@ -165,6 +171,12 @@ export function installFakeApi(data: {
   let contacts = [...(data.contacts ?? [])];
   let briefings = [...(data.briefings ?? [])];
   const requests: Request[] = [];
+  let consent: McpConsent = {
+    isGranted: false,
+    grantedAt: null,
+    version: null,
+    currentVersion: MCP_META_CONSENT_VERSION,
+  };
   const overrides: { path: RegExp; handler: () => Response | Promise<Response> }[] = [];
 
   const contactOf = (item: FeedPost | UnifiedComment): ContactSummary | null => {
@@ -200,6 +212,28 @@ export function installFakeApi(data: {
         briefingScheduleEnabled: false,
         oauthEnabled: { meta: false, threads: false, x: false },
       });
+    }
+    if (path === '/api/billing/status') {
+      // A personal installation, unless a test says something else.
+      return Response.json({
+        plan: null,
+        trialEndsAt: null,
+        subscriptions: [],
+        provider: 'mock',
+        portalAvailable: false,
+      } satisfies BillingStatus);
+    }
+    if (path === '/api/mcp/consent') {
+      if (method === 'POST') {
+        const { granted, version = null } = body as { granted: boolean; version?: string };
+        consent = {
+          ...consent,
+          isGranted: granted,
+          grantedAt: granted ? '2026-01-15T12:00:00.000Z' : null,
+          version: granted ? version : null,
+        };
+      }
+      return Response.json(consent);
     }
     if (path === '/api/usage') return Response.json(makeUsage());
     if (path === '/api/accounts') return Response.json({ items: accounts });
@@ -315,6 +349,7 @@ export function installFakeApi(data: {
 
   return {
     /** The requests to a path so far. */
+    requests,
     to: (path: RegExp) => requests.filter((request) => path.test(request.path)),
     /** Answers a path differently until the returned function is called. */
     intercept(path: RegExp, handler: () => Response | Promise<Response>) {

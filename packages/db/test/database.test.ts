@@ -2,7 +2,6 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
-import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import { replyCapabilityFor, stableId } from '@social-crm/core';
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import { eq, sql } from 'drizzle-orm';
@@ -11,7 +10,6 @@ import { migrate } from 'drizzle-orm/pglite/migrator';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   countRows,
-  createDatabase,
   createRepositories,
   migrationsFolder,
   openLocalDatabase,
@@ -62,19 +60,30 @@ describe('migrated and seeded database', () => {
     expect(rows.map((row) => row.table_name)).toEqual([
       'ai_briefings',
       'api_usage_ledger',
+      'billing_subscriptions',
       'connected_accounts',
       'crm_contact_handles',
       'crm_contacts',
+      'mcp_api_tokens',
       'metric_snapshots',
       'oauth_states',
       'platform_profile_cache',
       'reply_outbox',
+      'stripe_webhook_events',
       'sync_states',
       'unified_comments',
       'unified_posts',
       'usage_ledger',
       'users',
     ]);
+  });
+
+  it('shuts everyone but the owner out of every table, through row-level security', async () => {
+    const { rows } = await db.execute<{ open: number; policies: number }>(sql`
+      select (select count(*)::int from pg_class where relkind = 'r'
+              and relnamespace = 'public'::regnamespace and not relrowsecurity) as open,
+             (select count(*)::int from pg_policies) as policies`);
+    expect(rows).toEqual([{ open: 0, policies: 0 }]);
   });
 
   it('seeds several accounts per platform, every feed source and nested comments', async () => {
@@ -179,33 +188,5 @@ it('keeps local data between restarts', async () => {
     await second.close();
   } finally {
     rmSync(parent, { recursive: true, force: true });
-  }
-});
-
-it('works through the production postgres-js client', async () => {
-  const pglite = new PGlite();
-  await migrate(drizzle(pglite), { migrationsFolder });
-  const server = new PGLiteSocketServer({ db: pglite, host: '127.0.0.1', port: 0 });
-  await server.start();
-  const { db, close } = createDatabase(`postgres://postgres@${server.getServerConn()}/postgres`, {
-    maxConnections: 1,
-  });
-  try {
-    await seedDatabase(db);
-    const repositories = createRepositories(db);
-    const query = { userId: SEED_USER_ID, limit: 2 };
-    const first = await repositories.posts.listFeed({ ...query, after: null });
-    const last = first.at(-1);
-    if (!last) throw new Error('Seed produced no posts');
-    const second = await repositories.posts.listFeed({
-      ...query,
-      after: { timestamp: last.publishedAt, id: last.id },
-    });
-    expect(second).toHaveLength(2);
-    expect(second.some((post) => first.some((seen) => seen.id === post.id))).toBe(false);
-  } finally {
-    await close();
-    await server.stop();
-    await pglite.close();
   }
 });

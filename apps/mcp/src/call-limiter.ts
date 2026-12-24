@@ -1,30 +1,36 @@
 import { QuotaExceededError } from '@social-crm/core';
 
-/** Counts one read by an agent. Throws `QuotaExceededError` once the day's calls are used up. */
-export type CallLimiter = () => void;
+/**
+ * Counts one read by an agent of this user. Throws `QuotaExceededError` once the day's calls are
+ * used up: as many as their plan has, or without one the limit of this server.
+ */
+export type CallLimiter = (userId: string, maxInPlan: number | null) => void;
 
 /**
  * Counts in memory, because this app must not be able to write to the database, not even its
  * own numbers. So a restart starts over. One limiter has to serve every connection.
  */
 export function createCallLimiter(options: {
+  /** For everybody without a plan. */
   maxPerDay: number;
   now?: (() => Date) | undefined;
 }): CallLimiter {
   const { maxPerDay, now = () => new Date() } = options;
   let today = '';
-  let calls = 0;
-  return () => {
+  const calls = new Map<string, number>();
+  return (userId, maxInPlan) => {
     const day = now().toISOString().slice(0, 10);
     if (day !== today) {
       today = day;
-      calls = 0;
+      calls.clear();
     }
-    if (calls >= maxPerDay) {
+    const max = maxInPlan ?? maxPerDay;
+    const used = calls.get(userId) ?? 0;
+    if (used >= max) {
       throw new QuotaExceededError(
-        `Rate limit: all ${maxPerDay} calls for today are used up. Try again after 00:00 UTC.`,
+        `Rate limit: all ${max} calls for today are used up. Try again after 00:00 UTC.`,
       );
     }
-    calls += 1;
+    calls.set(userId, used + 1);
   };
 }

@@ -84,8 +84,13 @@ const describeContact = (contact: ContactSummary) => ({
       : null,
 });
 
-const describeContext = (context: BriefingContext) => ({
+/**
+ * How many accounts there are and when they were synced stays out, or the text would repeat it.
+ * Agents may get to see that text without being allowed to know (`reader.ts` in `apps/mcp`).
+ */
+const describeContext = ({ accountCount, lastSyncedAt: _at, ...context }: BriefingContext) => ({
   ...context,
+  hasAccounts: accountCount > 0,
   unanswered: {
     ...context.unanswered,
     comments: context.unanswered.comments.map(({ postId: _postId, contact, ...comment }) => ({

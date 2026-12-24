@@ -36,6 +36,10 @@ export const META_PLATFORMS = [
   'threads',
 ] as const satisfies readonly Platform[];
 
+/** Where Meta's terms apply to what is done with the data. */
+export const isMetaPlatform = (platform: Platform): boolean =>
+  (META_PLATFORMS as readonly Platform[]).includes(platform);
+
 export const FEED_SOURCE_TYPES = ['owned', 'mention', 'watchlist'] as const;
 export type FeedSourceType = (typeof FEED_SOURCE_TYPES)[number];
 
@@ -86,6 +90,10 @@ export const SYNC_STATUSES = [
 /** How an account's last sync ended. Anything fetched before a problem was kept. */
 export type SyncStatus = (typeof SYNC_STATUSES)[number];
 
+/** How an account fared in one sync. `plan_limited` ones were not read, because of the user's plan. */
+export const SYNC_OUTCOMES = [...SYNC_STATUSES, 'plan_limited'] as const;
+export type SyncOutcome = (typeof SYNC_OUTCOMES)[number];
+
 /** An account as shown in the app, with how its last sync went. */
 export interface AccountOverview extends ConnectedAccount {
   lastSync: { at: IsoTimestamp; status: SyncStatus } | null;
@@ -93,7 +101,7 @@ export interface AccountOverview extends ConnectedAccount {
 
 export interface AccountSyncResult {
   connectedAccountId: string;
-  status: SyncStatus;
+  status: SyncOutcome;
   /** Posts and comments that were not stored before. */
   newPosts: number;
   newComments: number;
@@ -151,6 +159,11 @@ export interface UsageOverview {
     watchedLimit: number;
     replyLinksAllowed: boolean;
   };
+  /** `null` where nothing is limited, on a personal installation. */
+  connectedAccounts: { limit: number | null; used: number };
+  contacts: { limit: number | null; used: number };
+  /** Contacts chosen for the feed, on every platform. */
+  watchedContacts: { limit: number | null; used: number };
   /** For today, on the clock that the morning briefing goes by. */
   manualBriefings: QuotaStatus;
   /** For this month. */
@@ -248,6 +261,8 @@ export interface LinkedInImportResult {
   imported: number;
   /** Already a contact, or repeated in the file. */
   skipped: number;
+  /** New, but left out because the user's plan has no room for more contacts. */
+  overLimit: number;
   /** Without a usable link to a LinkedIn profile. */
   invalid: number;
   totalRows: number;
@@ -257,6 +272,8 @@ export interface XFollowingImportResult {
   imported: number;
   /** Already a contact. */
   skipped: number;
+  /** New, but left out because the user's plan has no room for more contacts. */
+  overLimit: number;
   /** True if the spending limit may have left some out. */
   budgetLimited: boolean;
 }

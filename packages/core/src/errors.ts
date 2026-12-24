@@ -1,3 +1,4 @@
+import type { PlanFeature, Tier, Upgrade } from './entitlements.js';
 import { PLATFORM_LABELS, type CrmContactHandle, type Platform } from './types.js';
 
 /** Base of every expected failure. `code` is stable; clients map on it, not on messages. */
@@ -27,7 +28,7 @@ export class NotFoundError extends DomainError {
   readonly code = 'NOT_FOUND';
 
   constructor(
-    readonly entity: 'account' | 'post' | 'comment' | 'contact',
+    readonly entity: 'account' | 'post' | 'comment' | 'contact' | 'token',
     readonly entityId: string,
   ) {
     super(`No ${entity} found with id ${entityId}`);
@@ -84,4 +85,39 @@ export class ReplyLinkBlockedError extends DomainError {
       `Links in X replies are turned off, because X can charge $0.20 for each. X may take "${shown}" for one. Remove it or put a space in it, or reply on X itself.`,
     );
   }
+}
+
+/** The request does not say who sent it, or not in a way that can be trusted. */
+export class AuthenticationError extends DomainError {
+  readonly code = 'UNAUTHENTICATED';
+}
+
+/** Nobody can sign in at the moment, which says nothing about this request. */
+export class AuthUnavailableError extends DomainError {
+  readonly code = 'AUTH_UNAVAILABLE';
+}
+
+/** The user's plan does not include this, or not as much of it. Nothing was changed. */
+export class PlanLimitError extends DomainError {
+  readonly code = 'PLAN_LIMIT_REACHED';
+
+  constructor(
+    message: string,
+    readonly feature: PlanFeature,
+    readonly tier: Tier,
+    /** What would help, the cheapest first. Empty if nothing does. */
+    readonly upgradeTo: readonly Upgrade[],
+  ) {
+    super(message);
+  }
+}
+
+/** The payment provider failed or cannot be reached. */
+export class BillingUnavailableError extends DomainError {
+  readonly code = 'BILLING_UNAVAILABLE';
+}
+
+/** Something claims to come from the payment provider, but is not signed by it. */
+export class WebhookSignatureError extends DomainError {
+  readonly code = 'INVALID_SIGNATURE';
 }

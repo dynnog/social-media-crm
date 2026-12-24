@@ -13,15 +13,38 @@ import {
   type OAuthProvider,
   type Repositories,
 } from '@social-crm/core';
+import { createSupabaseVerifier } from './auth/supabase-jwt.js';
+import { StripeBillingProvider } from './billing/stripe.provider.js';
 import type { Config } from './config.js';
-import { createServices, type Services } from './index.js';
+import { createServices, type MultiUserOptions, type Services } from './index.js';
 import { createCredentialStore } from './services/credential-store.js';
+
+function multiUserOptions({
+  auth,
+  billing,
+  allowedOrigins,
+}: Pick<Config, 'auth' | 'billing' | 'allowedOrigins'>): MultiUserOptions | undefined {
+  if (auth.mode === 'local') return undefined;
+  return {
+    verify: createSupabaseVerifier(auth),
+    billing: billing.provider === 'stripe' ? new StripeBillingProvider(billing) : undefined,
+    webOrigins: allowedOrigins,
+  };
+}
 
 /** Builds the services for a configuration. Used by every entry point, HTTP or not. */
 export function createRuntime(options: {
   config: Pick<
     Config,
-    'platforms' | 'quotas' | 'xProfileCacheDays' | 'watchlistWindowDays' | 'ai' | 'briefingSchedule'
+    | 'auth'
+    | 'billing'
+    | 'allowedOrigins'
+    | 'platforms'
+    | 'quotas'
+    | 'xProfileCacheDays'
+    | 'watchlistWindowDays'
+    | 'ai'
+    | 'briefingSchedule'
   >;
   repositories: Repositories;
   http: HttpClient;
@@ -43,6 +66,7 @@ export function createRuntime(options: {
         : new MockAiProvider(),
     aiConfigured: ai.isConfigured,
     briefingSchedule: config.briefingSchedule,
+    multiUser: multiUserOptions(config),
     now,
     reportError,
   };
@@ -62,7 +86,13 @@ export function createRuntime(options: {
     ...(oauth.x ? [createXOAuth(oauth.x, http, now)] : []),
   ];
   const { accounts, profiles } = repositories;
-  const credentials = createCredentialStore({ accounts, vault, providers, now });
+  const credentials = createCredentialStore({
+    accounts,
+    vault,
+    providers,
+    acceptsTokensWithoutOwner: config.auth.mode === 'local',
+    now,
+  });
   const { accessTokenFor } = credentials;
   const adapters = createAdapterRegistry([
     new LiveMetaAdapter({

@@ -17,26 +17,36 @@ import {
   type InfiniteData,
   type QueryClient,
 } from '@tanstack/react-query';
+import { useCallback } from 'react';
 import {
   ApiError,
   completeFollowUp,
+  createCheckout,
   createContact,
+  createMcpToken,
+  createPortal,
   deleteContact,
   fetchAccounts,
+  fetchBilling,
   fetchBriefings,
   fetchCapabilities,
   fetchComments,
   fetchContact,
   fetchContacts,
   fetchFeed,
+  fetchMcpConsent,
+  fetchMcpTokens,
   fetchUsage,
   generateBriefing,
   importLinkedInCsv,
   importXFollowing,
   recordInteraction,
   repurposeContent,
+  revokeMcpToken,
   sendReply,
   setFeedSelection,
+  setMcpConsent,
+  startLogin,
   syncNow,
   triagePost,
   updateContact,
@@ -44,6 +54,7 @@ import {
   type ContactValues,
   type FeedFilters,
   type FeedSelection,
+  type Purchase,
 } from './api-client';
 
 /** What the user is writing, and the key that identifies it as one reply. */
@@ -76,6 +87,9 @@ const DUE_FOLLOW_UPS_TO_WATCH = 100;
 const OWN_POSTS_TO_OFFER = 50;
 const BRIEFINGS_KEY = ['briefings'];
 const USAGE_KEY = ['usage'];
+const BILLING_KEY = ['billing'];
+const MCP_TOKENS_KEY = ['mcp-tokens'];
+const MCP_CONSENT_KEY = ['mcp-consent'];
 /**
  * For what the desktop app notifies about. It reads only the CRM's own database. Slow,
  * because a sync reloads these at once: only what changes by itself has to wait.
@@ -98,6 +112,59 @@ export function useCapabilities() {
 /** How much of the limits is used up. Reload it after anything that counts towards one. */
 export function useUsage() {
   return useQuery({ queryKey: USAGE_KEY, queryFn: ({ signal }) => fetchUsage(signal) });
+}
+
+export function useBilling() {
+  return useQuery({ queryKey: BILLING_KEY, queryFn: ({ signal }) => fetchBilling(signal) });
+}
+
+/** Looks whether the plan has changed, and with it the limits. */
+export function useRefreshBilling(): () => void {
+  const queryClient = useQueryClient();
+  return useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: BILLING_KEY });
+    void queryClient.invalidateQueries({ queryKey: USAGE_KEY });
+  }, [queryClient]);
+}
+
+const leaveFor = ({ url }: { url: string }) => window.location.assign(url);
+/** These lead to a page of the payment provider or of a platform. */
+export const useCheckout = () =>
+  useMutation({ mutationFn: (purchase: Purchase) => createCheckout(purchase), onSuccess: leaveFor });
+export const usePortal = () =>
+  useMutation({ mutationFn: () => createPortal(), onSuccess: leaveFor });
+export const useStartLogin = () => useMutation({ mutationFn: startLogin, onSuccess: leaveFor });
+
+export function useMcpTokens() {
+  return useQuery({ queryKey: MCP_TOKENS_KEY, queryFn: ({ signal }) => fetchMcpTokens(signal) });
+}
+export function useCreateMcpToken() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: createMcpToken,
+    // The token itself is in the result, which must not stay around once it was shown.
+    gcTime: 0,
+    onSettled: () => queryClient.invalidateQueries({ queryKey: MCP_TOKENS_KEY }),
+  });
+}
+export function useRevokeMcpToken() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: revokeMcpToken,
+    onSettled: () => queryClient.invalidateQueries({ queryKey: MCP_TOKENS_KEY }),
+  });
+}
+
+export function useMcpConsent() {
+  return useQuery({ queryKey: MCP_CONSENT_KEY, queryFn: ({ signal }) => fetchMcpConsent(signal) });
+}
+export function useSetMcpConsent() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: setMcpConsent,
+    onSuccess: (consent) => queryClient.setQueryData(MCP_CONSENT_KEY, consent),
+    onError: () => queryClient.invalidateQueries({ queryKey: MCP_CONSENT_KEY }),
+  });
 }
 
 export function useSync() {
@@ -240,6 +307,7 @@ export function useCreateContact(onSaved: () => void) {
     mutationFn: (values: ContactValues) => createContact(values),
     onSuccess(contact) {
       contactSaved(queryClient, contact);
+      void queryClient.invalidateQueries({ queryKey: USAGE_KEY });
       onSaved();
     },
   });
@@ -281,6 +349,7 @@ export function useImportLinkedIn() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async (file: File) => importLinkedInCsv(await file.text()),
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: USAGE_KEY }),
     onSuccess: () => reloadContacts(queryClient),
   });
 }
@@ -323,7 +392,7 @@ export function useDeleteContact(contactId: string, onDeleted: () => void) {
     onSuccess() {
       onDeleted();
       queryClient.removeQueries({ queryKey: contactKey(contactId) });
-      for (const queryKey of [contactListKey, [FEED_KEY], [COMMENTS_KEY]]) {
+      for (const queryKey of [contactListKey, [FEED_KEY], [COMMENTS_KEY], USAGE_KEY]) {
         void queryClient.invalidateQueries({ queryKey });
       }
     },

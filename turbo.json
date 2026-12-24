@@ -9,8 +9,13 @@
     // Both write to .next, so they must not run at the same time.
     "@social-crm/web#build": {
       "dependsOn": ["^build", "typecheck"],
-      "env": ["NEXT_PUBLIC_API_URL"],
+      "env": ["NEXT_PUBLIC_*"],
       "outputs": [".next/**", "!.next/cache/**", "!.next/dev/**"]
+    },
+    "@social-crm/mobile#build": {
+      "dependsOn": ["^build"],
+      "env": ["EXPO_PUBLIC_*"],
+      "outputs": ["dist/**"]
     },
     // Only checks that the Rust code compiles. `pnpm desktop:build` makes the program.
     "@social-crm/desktop#build": {
@@ -22,6 +27,11 @@
     "test": {
       "dependsOn": ["^build"]
     },
+    // Without a server, the tests that need one are skipped.
+    "@social-crm/db#test": {
+      "dependsOn": ["^build"],
+      "env": ["POSTGRES_TEST_URL", "POSTGRES_TEST_ALLOW_REMOTE"]
+    },
     // One test compares a list with the one in the desktop app.
     "@social-crm/web#test": {
       "dependsOn": ["^build"],
@@ -32,7 +42,12 @@
       "cache": false,
       "persistent": true,
       "passThroughEnv": [
+        "AUTH_MODE",
+        "SUPABASE_*",
+        "STRIPE_*",
         "DATABASE_URL",
+        "DATABASE_DIRECT_URL",
+        "DB_SCHEMA",
         "USE_PGLITE",
         "PGLITE_DATA_DIR",
         "API_HOST",
@@ -40,7 +55,7 @@
         "MOBILE_API_TOKEN",
         "ALLOW_ANDROID_EMULATOR_HOST",
         "WEB_ORIGINS",
-        "NEXT_PUBLIC_API_URL",
+        "NEXT_PUBLIC_*",
         "ADAPTER_MODE",
         "TOKEN_ENCRYPTION_KEY",
         "META_*",

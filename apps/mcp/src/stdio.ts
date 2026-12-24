@@ -9,7 +9,7 @@ globalThis.console = new Console(process.stderr);
 
 try {
   const crm = await openCrm(readStdioConfig(process.env));
-  const server = crm.createMcpServer();
+  const server = crm.createMcpServer(crm.localUserId);
   server.server.onerror = reportError;
   const shutdown = onShutdown(async () => {
     await server.close();

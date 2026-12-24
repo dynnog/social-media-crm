@@ -1,4 +1,6 @@
 /** What the apps call things. Shared, so that web and mobile use the same words. */
+import type { BillingStatus } from './billing.js';
+import { PRICES, type Entitlements, type Tier } from './entitlements.js';
 import { PIPELINE_STAGE_LABELS, PIPELINE_TRACK_LABELS, type PipelinePosition } from './pipeline.js';
 import {
   VIP_TAG,
@@ -79,7 +81,54 @@ export const describeWatchlistLimit = ({ x }: UsageOverview): string | null =>
     : null;
 
 export const describeBriefingsLeft = ({ limit, left }: QuotaStatus): string | null =>
-  left > 0 ? null : `You have used today's ${limit === 1 ? 'new briefing' : `${limit} new briefings`}. You can write another one tomorrow.`;
+  left > 0
+    ? null
+    : limit === 0
+      ? 'New briefings are not included here.'
+      : `You have used today's ${limit === 1 ? 'new briefing' : `${limit} new briefings`}. You can write another one tomorrow.`;
 
 export const describeDraftsLeft = ({ limit, left }: QuotaStatus): string =>
-  `${left} of ${limit} AI drafts left this month.`;
+  limit === 0 ? 'AI drafts are not included here.' : `${left} of ${limit} AI drafts left this month.`;
+
+export const TIER_LABELS: Record<Tier, string> = {
+  free: 'Free',
+  creator: 'Creator',
+  business: 'Business',
+};
+
+/** Such as "Creator trial, 9 days left". */
+export function describePlan({ plan, subscriptions }: BillingStatus): string {
+  if (!plan) return 'Personal installation, without limits from a plan';
+  const { tier, source, trialDaysLeft } = plan;
+  if (source === 'trial') {
+    return `${TIER_LABELS[tier]} trial, ${trialDaysLeft} day${trialDaysLeft === 1 ? '' : 's'} left`;
+  }
+  if (source === 'free') return 'Free plan';
+  const current = subscriptions.find((item) => item.plan === tier);
+  return `${TIER_LABELS[tier]} plan, paid by the ${current?.interval ?? 'month'}`;
+}
+
+const amount = (count: number, one: string): string =>
+  `${count === 0 ? 'No' : count} ${one}${count === 1 ? '' : 's'}`;
+
+/** What a plan includes, one line for each. */
+export const describeEntitlements = (plan: Entitlements): string[] => [
+  amount(plan.connectedAccounts, 'connected account'),
+  plan.xAccounts === 0
+    ? 'X is not included'
+    : `${amount(plan.xAccounts, 'X account')}, with up to ${dollars(plan.xSpendCentsPerAccount)} of X usage a month each`,
+  plan.contacts === null ? 'Unlimited contacts' : `Up to ${amount(plan.contacts, 'contact')}`,
+  `Posts of up to ${amount(plan.watchedContacts, 'contact')} in your feed`,
+  // The morning briefing is left out, because nothing writes one yet where people sign in.
+  plan.manualBriefingsPerDay === 0
+    ? 'No new AI briefings'
+    : `${amount(plan.manualBriefingsPerDay, 'new AI briefing')} a day`,
+  plan.aiDraftsPerMonth === 0 ? 'No AI drafts' : `${plan.aiDraftsPerMonth} AI drafts a month`,
+  plan.mcpScope === 'full'
+    ? 'AI agents can read your whole CRM'
+    : 'AI agents can only read unanswered comments',
+];
+
+/** Such as "$24 a month". */
+export const describePrice = (item: keyof typeof PRICES, interval: 'month' | 'year'): string =>
+  `$${PRICES[item][interval] / 100} a month${interval === 'year' ? ', paid yearly' : ''}`;

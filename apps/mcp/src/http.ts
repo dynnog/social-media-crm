@@ -11,7 +11,11 @@ try {
   const crm = await openCrm(config);
   const server = createMcpHttpServer({
     createMcpServer: crm.createMcpServer,
-    authToken,
+    authenticate: crm.createAuthenticator(authToken),
+    tokenHint:
+      authToken === null
+        ? 'Send a token from the settings of the app as a bearer token.'
+        : 'Send the MCP_AUTH_TOKEN as a bearer token.',
     allowedHosts,
     reportError,
   });

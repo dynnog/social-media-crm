@@ -15,6 +15,10 @@ describe('findLink', () => {
     ['a\nexample.app\nb', 'example.app'],
     ['münchen.de', 'münchen.de'],
     ['пример.рф', 'пример.рф'],
+    ['see xn--e1afmkfd.xn--p1ai now', 'xn--e1afmkfd.xn--p1ai'],
+    ['example.xn--p1ai.', 'example.xn--p1ai'],
+    ['EXAMPLE.XN--P1AI/path', 'EXAMPLE.XN--P1AI'],
+    ['shop.xn--fiqs8s', 'shop.xn--fiqs8s'],
     ['ftp://example.com', 'example.com'],
     // Not a link to a reader, but one to X.
     ['Read README.md first', 'README.md'],
@@ -30,12 +34,14 @@ describe('findLink', () => {
     'It costs $4.50 or 3.5mm, version 1.2.3',
     'Write to jane.doe@example.com',
     'Ask @some.body',
+    'Write to jane@example.xn--p1ai',
+    'Neither xn--p1ai nor example.xn-- is one',
     'https:// is a scheme and www is not a link',
     '',
   ])('finds none in %j', (text) => expect(findLink(text)).toBeNull());
 
   it('copes with long texts at once', () => {
-    for (const part of ['a.', 'a-', 'a_', '.', 'aa.a1.']) {
+    for (const part of ['a.', 'a-', 'a_', '.', 'aa.a1.', 'xn--', 'a.xn--a-']) {
       const start = performance.now();
       findLink(part.repeat(10_000 / part.length));
       expect(performance.now() - start, part).toBeLessThan(500);

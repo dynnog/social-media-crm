@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PLAN_FEATURES, TIERS, UPGRADES } from './entitlements.js';
 import { OAUTH_PROVIDERS } from './oauth/providers.js';
 import {
   ACCOUNT_STATUSES,
@@ -8,6 +9,7 @@ import {
   MEDIA_TYPES,
   PLATFORMS,
   REPLY_CAPABILITIES,
+  SYNC_OUTCOMES,
   SYNC_STATUSES,
   type AccountOverview,
   type Capabilities,
@@ -210,6 +212,7 @@ export const feedSelectionResultSchema = z.object({
 export const linkedInImportResultSchema = z.object({
   imported: total,
   skipped: total,
+  overLimit: total,
   invalid: total,
   totalRows: total,
 }) satisfies z.ZodType<LinkedInImportResult>;
@@ -217,6 +220,7 @@ export const linkedInImportResultSchema = z.object({
 export const xFollowingImportResultSchema = z.object({
   imported: total,
   skipped: total,
+  overLimit: total,
   budgetLimited: z.boolean(),
 }) satisfies z.ZodType<XFollowingImportResult>;
 
@@ -242,7 +246,7 @@ export const syncReportSchema = z.object({
   accounts: z.array(
     z.object({
       connectedAccountId: id,
-      status: syncStatusSchema,
+      status: z.enum(SYNC_OUTCOMES),
       newPosts: total,
       newComments: total,
       message: z.string().nullable(),
@@ -274,6 +278,9 @@ export const usageOverviewSchema = z.object({
     watchedLimit: total,
     replyLinksAllowed: z.boolean(),
   }),
+  connectedAccounts: z.object({ limit: count, used: total }),
+  contacts: z.object({ limit: count, used: total }),
+  watchedContacts: z.object({ limit: count, used: total }),
   manualBriefings: quotaStatusSchema,
   aiDrafts: quotaStatusSchema,
 }) satisfies z.ZodType<UsageOverview>;
@@ -293,6 +300,14 @@ export const apiErrorSchema = z.object({
         handle: z.string(),
         contactId: id,
         contactName: z.string(),
+      })
+      .optional(),
+    /** Present when the user's plan does not include it. */
+    upgrade: z
+      .object({
+        feature: z.enum(PLAN_FEATURES),
+        tier: z.enum(TIERS),
+        upgradeTo: z.array(z.enum(UPGRADES)),
       })
       .optional(),
   }),
@@ -329,6 +344,9 @@ export type ListFeedInput = z.input<typeof listFeedInputSchema>;
 
 export const triagePostInputSchema = z.object({ userId: id, postId: id });
 export type TriagePostInput = z.input<typeof triagePostInputSchema>;
+
+export const getPostInputSchema = z.object({ userId: id, postId: id });
+export type GetPostInput = z.input<typeof getPostInputSchema>;
 
 export const listCommentsInputSchema = z.object({ userId: id, postId: id, ...pageInput });
 export type ListCommentsInput = z.input<typeof listCommentsInputSchema>;
@@ -404,11 +422,17 @@ export const createContactInputSchema = z.object({
 });
 export type CreateContactInput = z.input<typeof createContactInputSchema>;
 
-export const getContactInputSchema = z.object({ userId: id, contactId: id });
+export const contactRefSchema = z.object({ userId: id, contactId: id });
+export type ContactRef = z.input<typeof contactRefSchema>;
+
+export const getContactInputSchema = contactRefSchema.extend({
+  /** Only posts on these platforms. All, if left out. */
+  postPlatforms: z.array(platformSchema).optional(),
+});
 export type GetContactInput = z.input<typeof getContactInputSchema>;
 
 /** Fields left out stay as they are. `handles` and `tags` replace the whole list. */
-export const updateContactInputSchema = getContactInputSchema.extend({
+export const updateContactInputSchema = contactRefSchema.extend({
   displayName: crmContactSchema.shape.displayName.optional(),
   notes: crmContactSchema.shape.notes.optional(),
   tags: crmContactSchema.shape.tags.optional(),
@@ -419,7 +443,7 @@ export const updateContactInputSchema = getContactInputSchema.extend({
 });
 export type UpdateContactInput = z.input<typeof updateContactInputSchema>;
 
-export const recordInteractionInputSchema = getContactInputSchema.extend({
+export const recordInteractionInputSchema = contactRefSchema.extend({
   /** When it happened. Now, if left out. */
   timestamp: timestampInput.optional(),
 });
@@ -441,6 +465,8 @@ export const listContactsInputSchema = z.object({
    * searching for a word also reveals whether it is there.
    */
   searchNotes: z.boolean().default(true),
+  /** Only looks at handles on these platforms, for the same reason. All, if left out. */
+  searchHandlesOn: z.array(platformSchema).optional(),
   tag: tagSchema.optional(),
   /** Only contacts without an interaction for this many days, longest first. */
   staleDays: z.int().min(1).max(3_650).optional(),

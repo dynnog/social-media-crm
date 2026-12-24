@@ -30,6 +30,9 @@ export function formatTime(timestamp: string): string {
   }).format(date);
 }
 
+export const formatDate = (timestamp: string): string =>
+  new Intl.DateTimeFormat('en', { dateStyle: 'medium' }).format(new Date(timestamp));
+
 const UNITS = [
   ['year', 31_536_000],
   ['month', 2_592_000],

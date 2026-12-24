@@ -1,4 +1,5 @@
 import { createServices } from '@social-crm/api';
+import { bearerTokenOf, createBearerCheck } from '@social-crm/api/access-token';
 import { createAdapterRegistry, redactSecrets } from '@social-crm/core';
 import {
   createRepositories,
@@ -35,18 +36,33 @@ export function abort(error: unknown): never {
  * Opens the database without being able to change it. The services get no platforms and
  * only the mock AI, so there is nothing here that could publish or cost money.
  */
-export async function openCrm({ database, allowPrivateNotes, maxCallsPerDay }: McpConfig) {
+export async function openCrm(config: McpConfig) {
+  const { database, isMultiUser, allowPrivateNotes, maxCallsPerDay } = config;
   const { db, close } = await openReadOnlyDatabase(database);
   const services = createServices({
     repositories: createRepositories(db),
     adapters: createAdapterRegistry([]),
+    multiUser: isMultiUser ? {} : undefined,
     reportError,
   });
   const countCall = createCallLimiter({ maxPerDay: maxCallsPerDay });
-  const userId = SEED_USER_ID;
   return {
-    createMcpServer: () =>
+    /** The one user of a personal installation. */
+    localUserId: SEED_USER_ID,
+    createMcpServer: (userId: string) =>
       createMcpServer({ services, userId, allowPrivateNotes, countCall, reportError }),
+    /** With an `authToken`, whoever has it is the one user. Without, users have their own tokens. */
+    createAuthenticator(authToken: string | null) {
+      if (authToken !== null) {
+        const isValid = createBearerCheck(authToken);
+        return async (authorization: string | undefined) =>
+          isValid(authorization) ? SEED_USER_ID : null;
+      }
+      return async (authorization: string | undefined) => {
+        const token = bearerTokenOf(authorization);
+        return token === undefined ? null : services.mcpTokens.findOwner(token);
+      };
+    },
     close,
   };
 }

@@ -1,7 +1,8 @@
 # Social Media CRM
 
 A cross-platform CRM for creators: one feed, one reply box and one contact list across
-their social accounts, with AI briefings and a read-only MCP server. Personal use first.
+their social accounts, with AI briefings and a read-only MCP server. It runs for one person on
+their own computer, or for many who sign in (see "Local or multi-user").
 
 ## Non-negotiable rules
 
@@ -12,6 +13,11 @@ their social accounts, with AI briefings and a read-only MCP server. Personal us
   `.env`. Never return tokens from a service: `ConnectedAccount` leaves them out on purpose.
   Never put a URL, request or response body in an error or log: Meta puts tokens in URLs. Pass
   upstream text through `redactSecrets()`.
+- **`public` and `auth` belong to other apps.** On Postgres, everything of ours is in the schema
+  `social_crm`. Never create, change or read anything elsewhere, not even a trigger or a foreign
+  key. Never run migrations or tests against a remote database without the owner's approval.
+- **Everything belongs to one user.** Every repository method takes the `userId` and must find or
+  change nothing of anyone else's.
 - **Owner approval is required** to push, merge, deploy, publish, or change production systems
   or existing user data.
 - **Strict TypeScript.** No `any`, no `@ts-ignore` / `@ts-expect-error`, no disabled lint rules.
@@ -56,6 +62,17 @@ pnpm desktop:build  # its program and installers, in apps/desktop/src-tauri/targ
 pnpm db:generate --name=<change>   # after editing packages/db/src/schema.ts
 ```
 
+### Local or multi-user
+
+`AUTH_MODE` is `local` unless set to `supabase`.
+
+| | `local` | `supabase` |
+| --- | --- | --- |
+| Who | The seeded user, from this computer or with `MOBILE_API_TOKEN` | Anybody with an Ura account, by their access token |
+| Limits | The settings in `.env` | Their plan, see "Plans and payments" |
+| MCP | stdio, or HTTP with `MCP_AUTH_TOKEN` | HTTP only, with tokens that users make |
+| PGlite directory | `.data/pglite`, `.data/pglite-live` | `.data/pglite-supabase` |
+
 ### Local database
 
 `pnpm dev` needs no Docker and no `.env`. Without `DATABASE_URL` (or with `USE_PGLITE=true`) the
@@ -67,12 +84,85 @@ data gets lost. `.data/pglite.lock` guards against that, so always open it throu
 Stop `pnpm dev` before starting the MCP server, and the other way round, or use Postgres for both.
 
 To use Postgres instead, copy `.env.example` to `.env`, uncomment `DATABASE_URL`, then run
-`pnpm db:up`, `pnpm db:migrate` and `pnpm db:seed`. The API does not migrate or seed Postgres.
+`pnpm db:up`, `pnpm db:migrate` and `pnpm db:seed`. The API does not migrate or seed Postgres, and
+does not start if it is out of date.
+
+### Postgres, also at Supabase
+
+- **Tables are made by `defineTables(schemaName)`** and reached through `tablesOf(db)`, so every query
+  names its schema. PGlite uses `public`, because it has nobody else's tables. Never import a table
+  from `schema.ts` outside of tests.
+- **Migration files** name `"public"`. `migratePostgres()` puts `DB_SCHEMA` in its place in
+  memory and leaves the files alone, because local databases have applied them. It refuses statements
+  that then name any schema which `isOwnDatabaseSchema()` in `core` calls foreign, or that choose one
+  with `schema` or `search_path`.
+- **Row-level security** is on for every table, without policies. That shuts out Supabase's own API.
+  Ours connects as the owner of the tables, whom it does not concern, so `userId` in every query is
+  what keeps users apart.
+- **`DATABASE_URL`** may be a transaction pooler, so nothing may depend on what an earlier query set
+  on the connection. `DATABASE_DIRECT_URL` is for migrations and the MCP server.
+- **`postgres-concurrency.test.ts`** needs a server with several connections. Set `POSTGRES_TEST_URL`.
+  Without it, those tests are skipped, and only then.
 
 The web and mobile apps use the built output of `packages/core`, so restart `pnpm dev` or
 `pnpm mobile:dev` after editing it.
 
 Run one package's tests with `pnpm --filter @social-crm/db test`.
+
+## Signing in
+
+With `AUTH_MODE=supabase`, every `/api` route needs `Authorization: Bearer <access token>`, except
+login callbacks and the Stripe webhook. Those two check what they get themselves.
+
+- **`createSupabaseVerifier()`** accepts ES256 and RS256 by the project's public keys. For projects that
+  still use the shared secret (HS256), it asks Supabase, and only with `SUPABASE_PUBLISHABLE_KEY`. We
+  never hold that secret. Anonymous users are refused.
+- **The Ura account is shared** with other apps. A user is added here with their first request, by
+  `users.provision()`, never by a trigger. `users.auth_user_id` is their id at Supabase. Their address
+  is not stored: it can change, and is in each token.
+- **Signing out** is always `scope: 'local'`. Anything else would end their sessions in every Ura app.
+- **Connecting an account:** a callback cannot know who is signed in, so it sends the browser on to
+  `/connect` with the code after the `#`, and the web app finishes with `POST .../complete`. Never
+  finish by `state` alone: then somebody could have another person's account connected to theirs.
+- **401 is not 503:** if Supabase cannot be reached, that says nothing about the token.
+- **Web and mobile** remake the query client for each user, so that nobody sees what was loaded for
+  somebody else. Both renew the session once after a 401.
+- **Tokens of platforms** are encrypted for one user and account. In local mode, those from before
+  that still open.
+
+## Plans and payments
+
+`packages/core/src/entitlements.ts` is the only place that says what a plan includes. `PlanService`
+turns that into the limits of one user, and every service asks it. Never check a tier anywhere else.
+
+| | Free | Creator | Business |
+| --- | --- | --- | --- |
+| Accounts, X accounts | 2, 0 | 5, 0 | 10, 1 |
+| Contacts | 25 | Any number | Any number |
+| Watched contacts | 5 | 50 | 250 |
+| New briefings a day, drafts a month | 0, 0 | 1, 100 | 1, 200 |
+| MCP | Unanswered comments, 50 calls a day | Everything, 1,000 | Everything, 5,000 |
+
+- **Trial:** 14 days of Creator, without X and without a card. Then Free.
+- **X Pack:** one more X account, with $5 a month of its own. Add-ons are sold together with a plan, or
+  alone to those who already pay for one, never during the trial. They do nothing on Free.
+- **After a smaller plan,** nothing is deleted. Accounts and watched contacts beyond the limit, counted
+  from the oldest, are no longer synced or replied from. All contacts can still be read, changed and
+  deleted, but nobody can be added until there are fewer than the limit.
+- **Imports** add as many contacts as there is room for and report the rest as `overLimit`. They are
+  refused only if there is no room at all.
+- **`PlanLimitError`** (403, `PLAN_LIMIT_REACHED`, with `upgrade`) is for what a plan does not have.
+  `QuotaExceededError` (429) is for what is used up for now.
+- **Limits that count rows** (accounts, contacts, watched contacts, tokens) are checked inside the transaction
+  that adds one, after `lockUser()`.
+- **`BillingProvider`** has two implementations: Stripe, and a mock that sells nothing and grants
+  nothing. A user can have several subscriptions, because Stripe cannot mix monthly and yearly prices.
+- **Webhooks** only say that something happened. `handleWebhook()` asks Stripe how the subscription is
+  now, so their order does not matter, and each event counts once. Other apps can use the same Stripe
+  account: without one of our prices or `metadata.app`, an event is ignored.
+- **Coming back from Stripe** proves nothing. Only the webhook changes a plan.
+- **Return addresses** must be on one of the `WEB_ORIGINS`.
+- **The mobile app** only shows the plan. The stores do not allow links to another way to pay.
 
 ## Mock and live mode
 
@@ -119,7 +209,8 @@ X charges for each post and profile it returns, and for each reply. `X_COSTS` in
 
 `usage_ledger` counts whatever is limited for a day or month, through `UsageRepository.reserve()`,
 which is atomic. `UsageMeter` lists the limits, and `DEFAULT_QUOTAS` in `apps/api/src/quotas.ts` has
-their defaults. To add one, add a meter; it needs no migration.
+their defaults. To add one, add a meter; it needs no migration. With `AUTH_MODE=supabase`, the user's
+plan takes the place of the numbers below.
 
 - **Briefings:** `MAX_MANUAL_BRIEFINGS_PER_DAY` (1), by `BRIEFING_TIMEZONE`, besides the morning one.
 - **Drafts:** `MAX_AI_DRAFTS_PER_MONTH` (100). Each platform asked for is one draft, all or nothing.
@@ -220,8 +311,10 @@ Expo SDK 58 with Expo Router. Screens are in `app/(tabs)`, everything else in `s
 - **React version:** Expo decides it, so `react` is pinned here and may differ from `apps/web`. Take
   the versions of Expo's packages from `expo install --check`. It also wants an older TypeScript,
   which can be ignored: the whole repository uses one version.
-- **Token:** `MOBILE_API_TOKEN` is kept only in `expo-secure-store`, through `src/lib/storage.ts`. If
-  that fails, it is kept in memory. Never use `AsyncStorage`, and never log it or put it in a URL.
+- **Token:** `MOBILE_API_TOKEN` and the session of the Ura account are kept only in
+  `expo-secure-store`, through `src/lib/storage.ts`. If that fails, they are kept in memory. Never use
+  `AsyncStorage`, and never log them or put them in a URL. A session is stored in pieces, because
+  phones may refuse entries over 2 KB.
 - **Links** are opened only by `openSocialDeepLink()`, which accepts https pages of `SOCIAL_HOSTS`.
   `visitSocial()` also asks "Mark as interacted?" when the user comes back, once.
 - **Replies in doubt:** if nobody knows whether a reply was posted, the draft is locked until the
@@ -260,14 +353,25 @@ Android 17 keeps apps from the local network until the user allows it. If Expo G
   refuse changes. It never creates or migrates a database: `pnpm dev` or `pnpm db:migrate` does.
   Do not add tools that write, sync or generate without the owner's approval.
 - **No logic here.** `reader.ts` calls the services and leaves out what agents should not see.
+- **Data from Meta needs consent.** Until the user agrees in the settings of an app, in either mode,
+  agents get nothing from Instagram, Facebook or Threads, and every answer says so
+  (`metaDataExcluded`, `consentRequired`). `reader.ts` leaves it out, also from searches and counts.
+  Whatever you add there has to do the same: a test looks for a marker that is in all of it. A
+  briefing is one text about everything, so without consent its `content` is `null` if anything in it
+  is about Meta. `accountCount` and `lastSyncedAt` are always left out then, and the AI never gets
+  them, or its text could repeat them. A post on Meta is `NOT_FOUND`, like one that does not exist.
+- **`createGate()`** runs before every tool and resource. It looks up consent and plan each time, so
+  that a change counts at once, and counts the call.
+- **On Free,** only `get_unanswered_comments` and `crm://triage/unanswered` answer.
 - **Private notes** are left out unless `MCP_ALLOW_PRIVATE_NOTES=true`. The search then skips them
   too (`searchNotes: false`), because a match would reveal what they say. Follow-up notes are shown.
 - **stdout belongs to the protocol.** Log only with `log()` in `startup.ts`, which writes to stderr.
-- **`MCP_MAX_CALLS_PER_DAY`** (1,000, UTC) limits tool calls and resources of all agents together. It
-  is counted in memory, by one `CallLimiter` for all connections, because this app cannot write.
+- **`MCP_MAX_CALLS_PER_DAY`** (1,000, UTC) limits tool calls and resources of all agents together, or
+  each user's plan does. That is counted in memory, by one `CallLimiter` for all connections, because
+  this app cannot write. For the same reason, `mcp_api_tokens.last_used_at` stays empty.
 - **HTTP** keeps no sessions. In this order, it checks the host and origin (403), the bearer token
-  (401), the method (405) and the size of the body (413, over 64 KB). It does not start without a
-  strong `MCP_AUTH_TOKEN`. Only `GET /health` is open.
+  (401), the method (405) and the size of the body (413, over 64 KB). In local mode it does not start
+  without a strong `MCP_AUTH_TOKEN`. Only `GET /health` is open.
 - **Secrets:** it reads only the `MCP_*` settings and where the database is, never keys of
   platforms or AI.
 
@@ -346,16 +450,17 @@ header cannot connect.
   `.desc()` emits `NULLS LAST`, which `ORDER BY ... DESC` cannot use.
 - **Errors:** expected failures extend `DomainError` and have a stable `code`.
   `apps/api/src/http-errors.ts` is the only place that maps them to HTTP statuses.
-- **No login yet:** the API acts as the seeded user, so both servers listen on localhost only.
-  Do not expose them before authentication exists. The API also refuses other `Host` names, except
-  for login callbacks, and anything but reads from other origins.
+- **In local mode, there is no login:** the API acts as the seeded user, so both servers listen on
+  localhost only. The API also refuses other `Host` names, except for login callbacks. In either mode,
+  it refuses anything but reads from other origins.
 - **Other devices** need `MOBILE_API_TOKEN`, as `Authorization: Bearer <token>`. Without one, the API
   does not start with an `API_HOST` that they can reach. It goes by the address of the connection,
   because any program can claim `Host: localhost`. The token never helps a request with an `Origin`:
   those come from websites. `access-token.ts` checks tokens, also for the MCP server.
 - **Services** take plain JSON, validate it with a Zod schema from `core`, and return plain JSON.
-- **User isolation:** every repository lookup takes `userId`. Another user's record is reported as
-  not found.
+- **User isolation:** another user's record is reported as not found, with exactly the answer for one
+  that nobody has. `tenants.test.ts` in `packages/db` and `apps/mcp`, and `multi-tenant.test.ts` in
+  `apps/api`, try everything with somebody else's ids. Add what you add there.
 - **Ids** of ingested records come from `stableId()`, so fetching again never duplicates.
 - **Migrations:** never edit one that has been applied. A test fails if the schema changes
   without a migration.

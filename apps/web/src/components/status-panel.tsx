@@ -9,10 +9,11 @@ import {
 } from '@social-crm/core';
 import { useEffect, useState, type ReactNode } from 'react';
 import { loginUrl } from '../lib/api-client';
+import { needsLogin } from '../lib/auth';
 import { formatTime, PLATFORM_LABELS } from '../lib/labels';
-import { useCapabilities, useSync, useUsage } from '../lib/queries';
+import { useCapabilities, useStartLogin, useSync, useUsage } from '../lib/queries';
 import { PlatformIcon } from './platform-icon';
-import { Button } from './ui';
+import { Button, ErrorText } from './ui';
 
 const LOGINS: { provider: OAuthProviderName; label: string; platforms: Platform[] }[] = [
   {
@@ -66,6 +67,22 @@ function useLoginResult(): string | null {
 }
 
 function LoginLink({ provider, children }: { provider: OAuthProviderName; children: ReactNode }) {
+  const start = useStartLogin();
+  // A link cannot say who is signed in, so there the way to the platform is asked for first.
+  if (needsLogin()) {
+    return (
+      <span className="inline-flex flex-col gap-1">
+        <Button disabled={start.isPending} onClick={() => start.mutate(provider)}>
+          {children}
+        </Button>
+        {start.isError && (
+          <span role="alert" className="max-w-xs text-sm text-danger">
+            <ErrorText error={start.error} />
+          </span>
+        )}
+      </span>
+    );
+  }
   return (
     <a
       href={loginUrl(provider)}

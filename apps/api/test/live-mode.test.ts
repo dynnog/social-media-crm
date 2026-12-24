@@ -62,6 +62,9 @@ async function startApp(
   requests = seen;
   const services = createRuntime({
     config: {
+      auth: { mode: 'local' },
+      billing: { provider: 'mock' },
+      allowedOrigins: [WEB],
       platforms: {
         mode: 'live',
         vault,
@@ -193,8 +196,8 @@ describe('connecting an account', () => {
     expect(row).toMatchObject({ handle: 'me', status: 'active', platformAccountId: '1000' });
     expect(row?.encryptedAccessToken).toMatch(/^v1\./);
     expect(JSON.stringify(row)).not.toMatch(/ACCESS-1|REFRESH-1/);
-    expect(await vault.decrypt(row?.encryptedAccessToken ?? '', 'x:1000:access')).toBe('ACCESS-1');
-    expect(await vault.decrypt(row?.encryptedRefreshToken ?? '', 'x:1000:refresh')).toBe('REFRESH-1');
+    expect(await vault.decrypt(row?.encryptedAccessToken ?? '', `${SEED_USER_ID}:x:1000:access`)).toBe('ACCESS-1');
+    expect(await vault.decrypt(row?.encryptedRefreshToken ?? '', `${SEED_USER_ID}:x:1000:refresh`)).toBe('REFRESH-1');
 
     const accounts = await app.inject('/api/accounts');
     expect(accounts.body).not.toMatch(/ACCESS|v1\.|encrypted/i);
@@ -268,7 +271,7 @@ describe('connecting an account', () => {
     expect(await accountRow('facebook')).toMatchObject({ platformAccountId: '1' });
     const instagram = await accountRow('instagram');
     // Same token, but sealed separately for each account.
-    expect(await vault.decrypt(instagram?.encryptedAccessToken ?? '', 'instagram:10:access')).toBe('ACCESS-PAGE');
+    expect(await vault.decrypt(instagram?.encryptedAccessToken ?? '', `${SEED_USER_ID}:instagram:10:access`)).toBe('ACCESS-PAGE');
   });
 });
 
@@ -445,7 +448,7 @@ describe('POST /api/sync', () => {
 
   it('skips accounts that need reconnecting, until they are reconnected', async () => {
     const id = await connectX();
-    await repositories.accounts.setStatus(id, 'expired');
+    await repositories.accounts.setStatus(SEED_USER_ID, id, 'expired');
     requests.length = 0;
     expect(await sync()).toMatchObject({ accounts: [{ status: 'auth_expired' }] });
     expect(requests).toHaveLength(0);
@@ -493,6 +496,7 @@ describe('importing from X', () => {
     expect((await importFollowing(id)).json()).toEqual({
       imported: 3,
       skipped: 0,
+      overLimit: 0,
       budgetLimited: true,
     });
     expect(requests.map(({ path }) => path)).toEqual(['api.x.com/2/users/1000/following']);
@@ -681,6 +685,9 @@ describe('what reading X costs', () => {
         watchedLimit: 25,
         replyLinksAllowed: false,
       },
+      connectedAccounts: { limit: null, used: 1 },
+      contacts: { limit: null, used: 0 },
+      watchedContacts: { limit: null, used: 0 },
       manualBriefings: { limit: 1, left: 1 },
       aiDrafts: { limit: 100, left: 100 },
     });
@@ -701,8 +708,8 @@ describe('token renewal', () => {
     expect(await sync()).toMatchObject({ accounts: [{ status: 'ok' }] });
     expect(renewals).toBe(1);
     expect(requests.at(-1)?.headers?.['authorization']).toBe('Bearer ACCESS-2');
-    const stored = await repositories.accounts.findCredentials(id);
-    expect(await vault.decrypt(stored?.encryptedRefreshToken ?? '', 'x:1000:refresh')).toBe('REFRESH-2');
+    const stored = await repositories.accounts.findCredentials(SEED_USER_ID, id);
+    expect(await vault.decrypt(stored?.encryptedRefreshToken ?? '', `${SEED_USER_ID}:x:1000:refresh`)).toBe('REFRESH-2');
   });
 
   it('asks to reconnect when renewal is refused, but not when X is unreachable', async () => {
@@ -722,7 +729,7 @@ describe('token renewal', () => {
   it('reports credentials sealed with another key instead of using them', async () => {
     const id = await connectX();
     const otherVault = createTokenVault('cd'.repeat(32));
-    await repositories.accounts.saveCredentials(id, {
+    await repositories.accounts.saveCredentials(SEED_USER_ID, id, {
       encryptedAccessToken: await otherVault.encrypt('ACCESS-1', 'x:1000:access'),
       encryptedRefreshToken: null,
       tokenExpiresAt: null,
@@ -753,6 +760,7 @@ describe('CredentialStore', () => {
       accounts: repositories.accounts,
       vault,
       providers: [provider],
+      acceptsTokensWithoutOwner: true,
       now: clock,
     });
     return { id, account, store };
@@ -781,15 +789,40 @@ describe('CredentialStore', () => {
   ])('reports an unreadable refresh token while the old one %s', async (_name, minutes) => {
     const refresh = vi.fn(renewed);
     const { id, account, store } = await setUpStore(minutes, refresh);
-    const stored = await repositories.accounts.findCredentials(id);
+    const stored = await repositories.accounts.findCredentials(SEED_USER_ID, id);
     if (!stored) throw new Error('No credentials');
     const encryptedRefreshToken = await createTokenVault('cd'.repeat(32)).encrypt(
       'REFRESH-1',
       'x:1000:refresh',
     );
-    await repositories.accounts.saveCredentials(id, { ...stored, encryptedRefreshToken });
+    await repositories.accounts.saveCredentials(SEED_USER_ID, id, { ...stored, encryptedRefreshToken });
     await expect(store.accessTokenFor(account)).rejects.toBeInstanceOf(VaultError);
     expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('still opens tokens from before they said whose they are, but only where there is one user', async () => {
+    const { id, account, store } = await setUpStore(0, renewed);
+    const old = {
+      encryptedAccessToken: await vault.encrypt('ACCESS-OLD', 'x:1000:access'),
+      encryptedRefreshToken: null,
+      tokenExpiresAt: null,
+    };
+    await repositories.accounts.saveCredentials(SEED_USER_ID, id, old);
+    expect(await store.accessTokenFor(account)).toBe('ACCESS-OLD');
+
+    const strict = createCredentialStore({
+      accounts: repositories.accounts,
+      vault,
+      providers: [],
+      acceptsTokensWithoutOwner: false,
+      now: clock,
+    });
+    await expect(strict.accessTokenFor(account)).rejects.toBeInstanceOf(VaultError);
+    // Copied from somebody else's account, it opens nowhere.
+    const stranger = { ...account, userId: stableId('user', 'stranger') };
+    const theirs = await store.seal(stranger, { accessToken: 'ACCESS-X', refreshToken: null, expiresAt: null });
+    await repositories.accounts.saveCredentials(SEED_USER_ID, id, theirs);
+    await expect(store.accessTokenFor(account)).rejects.toBeInstanceOf(VaultError);
   });
 
   it('keeps using a working token when the renewal itself fails', async () => {
@@ -946,7 +979,7 @@ it('lets replies on other platforms have links, and never charges them to X', as
     },
   );
   const postId = stableId('post', instagram, '55');
-  await repositories.posts.saveMany([
+  await repositories.posts.saveMany(SEED_USER_ID, [
     {
       id: postId,
       connectedAccountId: instagram,

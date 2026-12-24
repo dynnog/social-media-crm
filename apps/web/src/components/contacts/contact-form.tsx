@@ -14,7 +14,7 @@ import {
 import { useRef, useState } from 'react';
 import type { ContactValues } from '../../lib/api-client';
 import { CONTACT_PLATFORMS, PLATFORM_LABELS, SUGGESTED_TAGS, tagLabel } from '../../lib/labels';
-import { Button, FIELD, Pill } from '../ui';
+import { Button, ErrorText, FIELD, Pill } from '../ui';
 import { WatchlistNote } from './badges';
 
 interface HandleRow {
@@ -387,7 +387,7 @@ export function ContactForm({
       <footer className="border-t border-line p-4">
         {error && (
           <p role="alert" className="mb-3 rounded-lg border border-danger p-3 text-sm text-danger">
-            {error.message}
+            <ErrorText error={error} />
           </p>
         )}
         <div className="flex justify-end gap-3">

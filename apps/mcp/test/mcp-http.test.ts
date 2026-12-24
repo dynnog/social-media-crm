@@ -2,6 +2,7 @@ import { request as httpRequest, type IncomingHttpHeaders, type Server } from 'n
 import type { AddressInfo } from 'node:net';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { createBearerCheck } from '@social-crm/api/access-token';
 import { openLocalDatabase, seedDatabase, type DatabaseConnection } from '@social-crm/db';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ConfigError, readHttpConfig, readStdioConfig } from '../src/config.js';
@@ -11,7 +12,7 @@ import {
   createMcpServer,
   type CallLimiter,
 } from '../src/index.js';
-import { createWatchedServices, manyCalls, USER } from './support.js';
+import { agreeToShare, createWatchedServices, manyCalls, USER } from './support.js';
 
 const TOKEN = 'test-token-0123456789-abcdefghijklmnop';
 const PUBLIC_HOST = 'crm.example.com';
@@ -27,15 +28,21 @@ const reportError = vi.fn();
 beforeAll(async () => {
   connection = await openLocalDatabase();
   await seedDatabase(connection.db);
+  await agreeToShare(connection);
   const watched = createWatchedServices(connection);
   countCall = manyCalls();
   forbidden = watched.forbidden;
-  makeServer.mockImplementation(() =>
-    createMcpServer({ services: watched.services, ...USER, countCall: () => countCall() }),
+  makeServer.mockImplementation((userId: string) =>
+    createMcpServer({
+      services: watched.services,
+      userId,
+      countCall: (...call) => countCall(...call),
+    }),
   );
+  const isToken = createBearerCheck(TOKEN);
   server = createMcpHttpServer({
     createMcpServer: makeServer,
-    authToken: TOKEN,
+    authenticate: async (header) => (isToken(header) ? USER.userId : null),
     allowedHosts: ['CRM.example.com'],
     reportError,
   });
@@ -272,6 +279,7 @@ describe('settings', () => {
   it('has safe defaults', () => {
     expect(readHttpConfig(valid)).toEqual({
       database: { kind: 'pglite', dataDir: expect.stringMatching(/\.data[\\/]pglite$/) as string },
+      isMultiUser: false,
       allowPrivateNotes: false,
       maxCallsPerDay: 1_000,
       authToken: TOKEN,
@@ -330,5 +338,24 @@ describe('settings', () => {
     expect(readStdioConfig({ ADAPTER_MODE: 'live', AI_PROVIDER: 'anthropic' })).toMatchObject({
       allowPrivateNotes: false,
     });
+  });
+
+  it('leaves tokens to the users where there are several', () => {
+    const env = { AUTH_MODE: 'supabase' };
+    expect(readHttpConfig(env)).toMatchObject({ isMultiUser: true, authToken: null });
+    // One token, or one setting, for everybody's data.
+    expect(() => readHttpConfig({ ...env, MCP_AUTH_TOKEN: TOKEN })).toThrow(/only for AUTH_MODE=local/);
+    expect(() => readHttpConfig({ ...env, MCP_ALLOW_PRIVATE_NOTES: 'true' })).toThrow(/every user/);
+    expect(() => readStdioConfig(env)).toThrow(/whose data/);
+  });
+
+  it('needs a connection that stays read-only', () => {
+    const pooler = 'postgres://postgres.abc:SECRET@aws-0-eu.pooler.supabase.com:6543/postgres';
+    const direct = 'postgres://postgres.abc:SECRET@aws-0-eu.pooler.supabase.com:5432/postgres';
+    const attempt = () => readHttpConfig({ ...valid, DATABASE_URL: pooler });
+    expect(attempt).toThrow(/DATABASE_DIRECT_URL/);
+    expect(attempt).not.toThrow(/SECRET/);
+    const env = { ...valid, DATABASE_URL: pooler, DATABASE_DIRECT_URL: direct };
+    expect(readHttpConfig(env).database).toEqual({ kind: 'postgres', url: direct, schemaName: 'social_crm' });
   });
 });

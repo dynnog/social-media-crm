@@ -14,7 +14,7 @@ import { useState } from 'react';
 import { PLATFORM_LABELS } from '../../lib/labels';
 import { useOwnPosts, useRepurpose, useUsage } from '../../lib/queries';
 import { PlatformIcon } from '../platform-icon';
-import { Button, FIELD, Pill } from '../ui';
+import { Button, ErrorText, FIELD, Pill } from '../ui';
 
 const LABEL = 'text-sm font-semibold';
 const sourceLabel = (platform: SourcePlatform): string =>
@@ -290,7 +290,7 @@ export function RepurposeStudio({ postId }: { postId: string | null }) {
 
         {repurpose.isError && (
           <p role="alert" className="rounded-lg border border-danger p-3 text-sm text-danger">
-            Couldn't write the drafts. {repurpose.error.message}
+            Couldn't write the drafts. <ErrorText error={repurpose.error} />
           </p>
         )}
         <div className="flex flex-wrap items-center justify-between gap-3">

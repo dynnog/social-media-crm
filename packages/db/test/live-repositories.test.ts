@@ -72,23 +72,23 @@ const makeComment = (
 describe('posts', () => {
   it('counts only new posts and updates existing ones', async () => {
     const { posts } = repositories;
-    expect(await posts.saveMany([makePost('p1'), makePost('p2'), makePost('p1')])).toBe(2);
-    expect(await posts.saveMany([makePost('p1', { body: 'Edited' }), makePost('p3')])).toBe(1);
+    expect(await posts.saveMany(SEED_USER_ID, [makePost('p1'), makePost('p2'), makePost('p1')])).toBe(2);
+    expect(await posts.saveMany(SEED_USER_ID, [makePost('p1', { body: 'Edited' }), makePost('p3')])).toBe(1);
     expect((await posts.find(SEED_USER_ID, makePost('p1').id))?.body).toBe('Edited');
-    expect(await posts.saveMany([])).toBe(0);
+    expect(await posts.saveMany(SEED_USER_ID, [])).toBe(0);
   });
 
   it('keeps the closest source, whichever arrives first', async () => {
     const { posts } = repositories;
     const watched = { feedSourceType: 'watchlist', replyCapability: 'deep_link_only' } as const;
-    await posts.saveMany([makePost('both')]);
-    await posts.saveMany([makePost('both', watched)]);
+    await posts.saveMany(SEED_USER_ID, [makePost('both')]);
+    await posts.saveMany(SEED_USER_ID, [makePost('both', watched)]);
     expect(await posts.find(SEED_USER_ID, makePost('both').id)).toMatchObject({
       feedSourceType: 'mention',
       replyCapability: 'inline_api',
     });
-    await posts.saveMany([makePost('both2', watched)]);
-    await posts.saveMany([makePost('both2')]);
+    await posts.saveMany(SEED_USER_ID, [makePost('both2', watched)]);
+    await posts.saveMany(SEED_USER_ID, [makePost('both2')]);
     expect(await posts.find(SEED_USER_ID, makePost('both2').id)).toMatchObject({
       feedSourceType: 'mention',
       replyCapability: 'inline_api',
@@ -98,7 +98,7 @@ describe('posts', () => {
   it('reports the newest recorded comment count', async () => {
     const { posts } = repositories;
     const post = makePost('counted');
-    await posts.saveMany([post, makePost('uncounted')]);
+    await posts.saveMany(SEED_USER_ID, [post, makePost('uncounted')]);
     const snapshot = (capturedAt: string, comments: number | null) => ({
       id: stableId('metric', post.id, capturedAt),
       connectedAccountId: account.id,
@@ -110,8 +110,8 @@ describe('posts', () => {
       views: null,
       followers: null,
     });
-    await posts.saveMetrics([snapshot(LATER, 5), snapshot(NOW, 2)]);
-    const counts = await posts.latestCommentCounts([post.id, makePost('uncounted').id]);
+    await posts.saveMetrics(SEED_USER_ID, [snapshot(LATER, 5), snapshot(NOW, 2)]);
+    const counts = await posts.latestCommentCounts(SEED_USER_ID, [post.id, makePost('uncounted').id]);
     expect([...counts]).toEqual([[post.id, 5]]);
   });
 });
@@ -119,13 +119,13 @@ describe('posts', () => {
 it('saves threads whose parents are missing, and links them once they arrive', async () => {
   const { posts, comments } = repositories;
   const post = makePost('thread');
-  await posts.saveMany([post]);
+  await posts.saveMany(SEED_USER_ID, [post]);
   const parent = makeComment(post, 'parent');
   const child = makeComment(post, 'child', { parentCommentId: parent.id });
 
-  expect(await comments.saveMany([child])).toBe(1);
+  expect(await comments.saveMany(SEED_USER_ID, [child])).toBe(1);
   expect((await comments.find(SEED_USER_ID, child.id))?.parentCommentId).toBeNull();
-  expect(await comments.saveMany([child, parent, child])).toBe(1);
+  expect(await comments.saveMany(SEED_USER_ID, [child, parent, child])).toBe(1);
   expect((await comments.find(SEED_USER_ID, child.id))?.parentCommentId).toBe(parent.id);
 });
 
@@ -146,9 +146,9 @@ describe('accounts', () => {
 
   it('connects, expires and reconnects an account', async () => {
     const { accounts } = repositories;
-    await accounts.connect(fresh, credentials);
-    expect(await accounts.findCredentials(fresh.id)).toEqual(credentials);
-    await accounts.setStatus(fresh.id, 'expired');
+    expect(await accounts.connect(fresh, credentials)).toBe(true);
+    expect(await accounts.findCredentials(SEED_USER_ID, fresh.id)).toEqual(credentials);
+    await accounts.setStatus(SEED_USER_ID, fresh.id, 'expired');
     expect((await accounts.find(SEED_USER_ID, fresh.id))?.status).toBe('expired');
 
     await accounts.connect({ ...fresh, handle: 'renamed' }, { ...credentials, encryptedRefreshToken: null });
@@ -157,8 +157,8 @@ describe('accounts', () => {
       handle: 'renamed',
       tokenExpiresAt: LATER,
     });
-    expect((await accounts.findCredentials(fresh.id))?.encryptedRefreshToken).toBeNull();
-    expect(await accounts.findCredentials(account.id)).toBeNull();
+    expect((await accounts.findCredentials(SEED_USER_ID, fresh.id))?.encryptedRefreshToken).toBeNull();
+    expect(await accounts.findCredentials(SEED_USER_ID, account.id)).toBeNull();
   });
 
   it("does not take over another user's account", async () => {
@@ -171,16 +171,16 @@ describe('accounts', () => {
     await expect(
       accounts.connect({ ...fresh, userId: other.id }, { ...credentials, encryptedAccessToken: 'stolen' }),
     ).rejects.toBeInstanceOf(ConflictError);
-    expect((await accounts.findCredentials(fresh.id))?.encryptedAccessToken).not.toBe('stolen');
+    expect((await accounts.findCredentials(SEED_USER_ID, fresh.id))?.encryptedAccessToken).not.toBe('stolen');
   });
 
   it('shows how the last sync went and remembers positions', async () => {
     const { accounts, syncStates } = repositories;
-    expect(await syncStates.find(account.id)).toBeNull();
+    expect(await syncStates.find(SEED_USER_ID, account.id)).toBeNull();
     const state = { newestPostIds: { mention: '9' }, at: NOW, status: 'ok' as const, errorCode: null };
-    await syncStates.save(account.id, state);
-    await syncStates.save(account.id, { ...state, at: LATER, status: 'rate_limited' });
-    expect(await syncStates.find(account.id)).toEqual({ newestPostIds: { mention: '9' } });
+    await syncStates.save(SEED_USER_ID, account.id, state);
+    await syncStates.save(SEED_USER_ID, account.id, { ...state, at: LATER, status: 'rate_limited' });
+    expect(await syncStates.find(SEED_USER_ID, account.id)).toEqual({ newestPostIds: { mention: '9' } });
     const listed = (await accounts.list(SEED_USER_ID)).find(({ id }) => id === account.id);
     expect(listed?.lastSync).toEqual({ at: LATER, status: 'rate_limited' });
   });
@@ -189,7 +189,7 @@ describe('accounts', () => {
 describe('reply outbox', () => {
   const post = makePost('outbox');
   const request = { connectedAccountId: account.id, postId: post.id, parentCommentId: null, body: 'Hi' };
-  beforeAll(() => repositories.posts.saveMany([post]));
+  beforeAll(() => repositories.posts.saveMany(SEED_USER_ID, [post]));
 
   it('lets exactly one of many simultaneous attempts through', async () => {
     const { outbox } = repositories;
@@ -205,14 +205,14 @@ describe('reply outbox', () => {
     if (!id) throw new Error('Not claimed');
     expect(await outbox.claim(SEED_USER_ID, 'k', request)).toBeNull();
 
-    await outbox.markFailed(id, 'RATE_LIMITED');
+    await outbox.markFailed(SEED_USER_ID, id, 'RATE_LIMITED');
     expect(await outbox.claim(SEED_USER_ID, 'k', request)).toBe(id);
 
     const reply = makeComment(post, 'r1', { isOwn: true });
-    await outbox.markSent(id, reply);
+    await outbox.markSent(SEED_USER_ID, id, reply);
     expect(await outbox.find(SEED_USER_ID, 'k')).toEqual({ id, status: 'sent_upstream', reply, ...request });
     expect(await outbox.claim(SEED_USER_ID, 'k', request)).toBeNull();
-    await outbox.markCompleted(id);
+    await outbox.markCompleted(SEED_USER_ID, id);
     expect((await outbox.find(SEED_USER_ID, 'k'))?.status).toBe('completed');
     expect(await outbox.claim(SEED_USER_ID, 'k', request)).toBeNull();
 
@@ -371,7 +371,7 @@ it('finds own posts whose counts are due to be read again', async () => {
     past: make('past', '2026-05-20T10:00:00.000Z'),
     mention: make('mention', recent, 'mention'),
   };
-  await posts.saveMany(Object.values(all));
+  await posts.saveMany(SEED_USER_ID, Object.values(all));
   const count = (post: UnifiedPost, capturedAt: string, comments: number | null) => ({
     id: stableId('metric', post.id, capturedAt),
     connectedAccountId: accountId,
@@ -384,7 +384,7 @@ it('finds own posts whose counts are due to be read again', async () => {
     followers: null,
   });
   const [early, late] = ['2026-06-01T10:30:00.000Z', '2026-06-01T11:30:00.000Z'];
-  await posts.saveMetrics([
+  await posts.saveMetrics(SEED_USER_ID, [
     count(all.old, early, 1),
     count(all.fresh, early, 1),
     count(all.fresh, late, 2),
@@ -393,6 +393,7 @@ it('finds own posts whose counts are due to be read again', async () => {
     count(all.unread, late, null),
   ]);
   const query = {
+    userId: SEED_USER_ID,
     accountId,
     publishedSince: '2026-05-29T00:00:00.000Z',
     countedBefore: '2026-06-01T11:00:00.000Z',
@@ -403,6 +404,7 @@ it('finds own posts whose counts are due to be read again', async () => {
   expect(await due()).toEqual(['due_never', 'due_old', 'due_unread']);
   expect(await due({ limit: 1 })).toEqual(['due_never']);
   expect(await due({ accountId: SEED_ACCOUNTS.instagramMain.id })).toEqual([]);
+  expect(await due({ userId: stableId('user', 'other') })).toEqual([]);
 });
 
 it('lists the handles of contacts tagged for the watchlist', async () => {

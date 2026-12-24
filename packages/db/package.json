@@ -15,7 +15,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "db:generate": "pnpm --filter @social-crm/core build && drizzle-kit generate",
-    "db:migrate": "pnpm --filter @social-crm/core build && drizzle-kit migrate",
+    "db:migrate": "tsx --conditions=@social-crm/source --env-file-if-exists=../../.env src/migrate.ts",
     "db:seed": "tsx --conditions=@social-crm/source --env-file-if-exists=../../.env src/seed.ts"
   },
   "dependencies": {

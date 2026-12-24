@@ -16,11 +16,12 @@ import {
   type Repositories,
   type SpendBudget,
   type SyncInput,
+  type SyncOutcome,
   type SyncReport,
   type SyncStatus,
 } from '@social-crm/core';
-import type { Quotas } from '../quotas.js';
 import { parseInput } from './parse-input.js';
+import { accountLimitError, type PlanService, type UserLimits } from './plan.service.js';
 import { createXBudget } from './x-budget.js';
 
 const POSTS_PER_PAGE = 20;
@@ -49,15 +50,15 @@ export interface SyncService {
 export function createSyncService(deps: {
   repositories: Repositories;
   adapters: AdapterRegistry;
-  /** X bills for what is read, so reading stops at these limits. */
-  quotas: Pick<Quotas, 'xSpend' | 'xWatchlistAccounts'>;
+  /** X bills for what is read, so reading stops at the limits from here. */
+  plans: PlanService;
   /** Older posts by watched accounts are not read. */
   watchlistWindowDays: number;
   now: () => Date;
   /** Receives unexpected errors, whose details are not shown to the user. */
   reportError: (error: unknown) => void;
 }): SyncService {
-  const { adapters, now, quotas } = deps;
+  const { adapters, now, plans } = deps;
   const { accounts, posts, comments, contacts, syncStates, usage } = deps.repositories;
   const running = new Set<string>();
 
@@ -65,10 +66,12 @@ export function createSyncService(deps: {
     account: ConnectedAccount,
     readsWatchlist: boolean,
     budget: SpendBudget | undefined,
+    limits: UserLimits,
   ): Promise<AccountSyncResult> {
+    const { userId } = account;
     const adapter = adapters.get(account.platform);
     const paysForPosts = adapter.fetchMetrics !== undefined;
-    const newestPostIds = { ...(await syncStates.find(account.id))?.newestPostIds };
+    const newestPostIds = { ...(await syncStates.find(userId, account.id))?.newestPostIds };
     let newPosts = 0;
     let newComments = 0;
 
@@ -81,7 +84,7 @@ export function createSyncService(deps: {
       source: FeedSourceType,
     ) => {
       const counts = new Map(page.metrics.map((metric) => [metric.postId, metric.comments]));
-      const known = await posts.latestCommentCounts(page.items.map((post) => post.id));
+      const known = await posts.latestCommentCounts(userId, page.items.map((post) => post.id));
       const changed = page.items.filter((post) => {
         const current = counts.get(post.id) ?? null;
         return source !== 'watchlist' && current !== 0 && (current === null || current !== known.get(post.id));
@@ -99,7 +102,7 @@ export function createSyncService(deps: {
                 cursor,
                 budget,
               });
-            newComments += await comments.saveMany(thread.items);
+            newComments += await comments.saveMany(userId, thread.items);
             cursor = thread.nextCursor;
             if (!cursor) break;
           }
@@ -107,6 +110,7 @@ export function createSyncService(deps: {
         }
       } finally {
         await posts.saveMetrics(
+          userId,
           page.metrics.map((metric) =>
             unread.has(metric.postId) ? { ...metric, comments: null } : metric,
           ),
@@ -136,7 +140,7 @@ export function createSyncService(deps: {
           limit: POSTS_PER_PAGE,
           budget,
         });
-        newPosts += await posts.saveMany(page.items);
+        newPosts += await posts.saveMany(userId, page.items);
         await readThreads(page, source);
         newest ??= page.items[0]?.platformPostId;
         cursor = page.nextCursor;
@@ -151,6 +155,7 @@ export function createSyncService(deps: {
       if (!adapter.fetchMetrics) return;
       const before = (ms: number) => new Date(now().getTime() - ms).toISOString();
       const outdated = await posts.listOutdated({
+        userId,
         accountId: account.id,
         publishedSince: before(REFRESH.publishedWithinMs),
         countedBefore: before(REFRESH.afterMs),
@@ -172,8 +177,12 @@ export function createSyncService(deps: {
       await readPosts('mention');
       if (readsWatchlist) {
         const since = new Date(now().getTime() - deps.watchlistWindowDays * DAY_MS).toISOString();
-        const watched = await contacts.listWatchedHandles(account.userId, account.platform);
-        const limit = account.platform === 'x' ? quotas.xWatchlistAccounts : watched.length;
+        const watched = await contacts.listWatchedHandles(
+          userId,
+          account.platform,
+          limits.watchedContacts,
+        );
+        const limit = account.platform === 'x' ? limits.xWatchlistAccounts : watched.length;
         for (const handle of watched.slice(0, limit)) {
           await readPosts('watchlist', { handle, since });
         }
@@ -187,10 +196,10 @@ export function createSyncService(deps: {
       message = isExpected ? error.message : 'Something went wrong while syncing.';
       errorCode = isExpected ? error.code : 'INTERNAL';
       if (!isExpected) deps.reportError(error);
-      if (status === 'auth_expired') await accounts.setStatus(account.id, 'expired');
+      if (status === 'auth_expired') await accounts.setStatus(userId, account.id, 'expired');
     }
     const at = now().toISOString();
-    await syncStates.save(account.id, { newestPostIds, at, status, errorCode });
+    await syncStates.save(userId, account.id, { newestPostIds, at, status, errorCode });
     return { connectedAccountId: account.id, status, newPosts, newComments, message };
   }
 
@@ -209,26 +218,31 @@ export function createSyncService(deps: {
       running.add(userId);
       try {
         const results: AccountSyncResult[] = [];
+        const limits = await plans.limitsOf(userId);
+        const usable = await plans.usableAccounts(userId, limits);
+        const skip = ({ id }: ConnectedAccount, status: SyncOutcome, { message }: Error) =>
+          results.push({ connectedAccountId: id, status, newPosts: 0, newComments: 0, message });
         for (const account of selected) {
+          if (!usable.has(account.id)) {
+            skip(account, 'plan_limited', accountLimitError(limits, account.platform));
+            continue;
+          }
           if (account.status !== 'active') {
-            results.push({
-              connectedAccountId: account.id,
-              status: 'auth_expired',
-              newPosts: 0,
-              newComments: 0,
-              message: new AuthExpiredError(account.platform, account.id).message,
-            });
+            skip(account, 'auth_expired', new AuthExpiredError(account.platform, account.id));
             continue;
           }
           // One account per platform reads the watchlist, so it is not paid for twice.
           const watcher = all.find(
-            (other) => other.platform === account.platform && other.status === 'active',
+            (other) =>
+              other.platform === account.platform &&
+              other.status === 'active' &&
+              usable.has(other.id),
           );
           const budget =
             account.platform === 'x'
-              ? createXBudget({ usage, account, limits: quotas.xSpend, now })
+              ? createXBudget({ usage, account, limits: limits.xSpend, now })
               : undefined;
-          results.push(await syncAccount(account, watcher?.id === account.id, budget));
+          results.push(await syncAccount(account, watcher?.id === account.id, budget, limits));
         }
         const total = (key: 'newPosts' | 'newComments') =>
           results.reduce((sum, result) => sum + result[key], 0);

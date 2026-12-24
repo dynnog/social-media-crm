@@ -264,7 +264,7 @@ describe('POST /api/posts/:postId/replies', () => {
     const post = await findPost(connectedAccountId, 'owned');
     vi.spyOn(x, 'postReply').mockRejectedValueOnce(error);
     const response = await sendReply(post.id, { connectedAccountId, body: 'Hi' });
-    await createRepositories(connection.db).accounts.setStatus(connectedAccountId, 'active');
+    await createRepositories(connection.db).accounts.setStatus(SEED_USER_ID, connectedAccountId, 'active');
 
     expect(expectError(response, status).code).toBe(code);
     expect(response.body).not.toContain('secret detail');

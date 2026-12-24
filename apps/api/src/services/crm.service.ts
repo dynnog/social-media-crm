@@ -5,6 +5,7 @@ import {
   createContactInputSchema,
   decodeCursor,
   findContactByHandleInputSchema,
+  contactRefSchema,
   getContactInputSchema,
   importLinkedInCsvInputSchema,
   importXFollowingInputSchema,
@@ -26,6 +27,7 @@ import {
   type AccountRepository,
   type AdapterRegistry,
   type ContactDetail,
+  type ContactLimits,
   type ContactPage,
   type ContactRepository,
   type CreateContactInput,
@@ -34,6 +36,7 @@ import {
   type FeedSelectionResult,
   type FindContactByHandleInput,
   type FollowUp,
+  type ContactRef,
   type GetContactInput,
   type ImportLinkedInCsvInput,
   type ImportXFollowingInput,
@@ -47,9 +50,9 @@ import {
   type UsageRepository,
   type XFollowingImportResult,
 } from '@social-crm/core';
-import type { Quotas } from '../quotas.js';
 import { parseInput } from './parse-input.js';
 import { nextMonthDate } from './periods.js';
+import { contactLimitOf, watchLimitOf, type PlanService } from './plan.service.js';
 import { createXBudget, followingImportOf } from './x-budget.js';
 
 const RECENT_POSTS = 10;
@@ -74,7 +77,9 @@ function planFollowUp(
 /**
  * Methods that take a contact reject with `NotFoundError` if the user has no such
  * contact. Those that set handles reject with `HandleTakenError`, changing nothing,
- * if one belongs to another contact. Those that set the pipeline follow `movePipeline`.
+ * if one belongs to another contact. Those that set the pipeline follow `movePipeline`. Those
+ * that add contacts, or somebody to the feed, reject with `PlanLimitError`, changing nothing, if
+ * the user's plan has no room for them. More than that from before stays, and can be changed.
  */
 export interface CrmService {
   createContact(input: CreateContactInput): Promise<CrmContact>;
@@ -83,7 +88,7 @@ export interface CrmService {
   /** Changes only the given fields. */
   updateContact(input: UpdateContactInput): Promise<CrmContact>;
   /** Deletes the contact and its handles. Posts and comments stay. */
-  deleteContact(input: GetContactInput): Promise<void>;
+  deleteContact(input: ContactRef): Promise<void>;
   /**
    * Notes that the user was in touch with the contact, by default now. An earlier time
    * than the last interaction changes nothing.
@@ -93,7 +98,7 @@ export interface CrmService {
    * Notes that the user has just been in touch, and clears the follow-up in the same
    * step. Without a follow-up, it only notes the interaction.
    */
-  completeFollowUp(input: GetContactInput): Promise<CrmContact>;
+  completeFollowUp(input: ContactRef): Promise<CrmContact>;
   /** Finds who is behind a post or comment author. `null` if they are not a contact. */
   findContactByHandle(input: FindContactByHandleInput): Promise<CrmContact | null>;
   /**
@@ -108,8 +113,9 @@ export interface CrmService {
   setFeedSelection(input: SetFeedSelectionInput): Promise<FeedSelectionResult>;
   /**
    * Adds the people in a `Connections.csv` from LinkedIn's data export as contacts. Existing
-   * contacts are never changed, so importing a file again adds nothing. LinkedIn is not
-   * contacted, and nobody is added to the feed.
+   * contacts are never changed, so importing a file again adds nothing. If the user's plan has
+   * room for only some, those that come first are added. LinkedIn is not contacted, and nobody is
+   * added to the feed.
    */
   importLinkedInCsv(input: ImportLinkedInCsvInput): Promise<LinkedInImportResult>;
   /**
@@ -127,33 +133,36 @@ export function createCrmService(deps: {
   posts: PostRepository;
   usage: UsageRepository;
   adapters: AdapterRegistry;
-  quotas: Pick<Quotas, 'xSpend'>;
+  plans: PlanService;
   now: () => Date;
 }): CrmService {
-  const { accounts, contacts, posts, usage, now } = deps;
+  const { accounts, contacts, posts, usage, plans, now } = deps;
+  const watchLimitFor = async (userId: string) => watchLimitOf(await plans.limitsOf(userId));
 
   /** Leaves everyone alone who is already a contact. In the list, the first of a handle counts. */
   async function importPeople(
     userId: string,
     people: readonly { handle: CrmContactHandle; displayName: string; notes: string }[],
+    limits: ContactLimits,
     tags: string[] = [],
-  ): Promise<{ imported: number; skipped: number }> {
+  ): Promise<{ imported: number; skipped: number; overLimit: number }> {
     const seen = new Set<string>();
     const unique = people.filter(({ handle: { handle } }) => !seen.has(handle) && seen.add(handle));
-    const imported = await contacts.createMissing(
-      unique.map(({ handle, displayName, notes }) => ({
-        ...parseInput(createContactInputSchema, {
+    const { added, overLimit } = await contacts.createMissing(
+      userId,
+      unique.map(({ handle, displayName, notes }) => {
+        const { userId: _userId, ...contact } = parseInput(createContactInputSchema, {
           userId,
           displayName,
           notes,
           tags,
           handles: [handle],
-        }),
-        ...NOT_IN_PIPELINE,
-        ...NO_FOLLOW_UP,
-      })),
+        });
+        return { ...contact, ...NOT_IN_PIPELINE, ...NO_FOLLOW_UP };
+      }),
+      limits,
     );
-    return { imported, skipped: people.length - imported };
+    return { imported: added, skipped: people.length - added - overLimit, overLimit };
   }
 
   /** A future time would hide the contact from follow-up until then. */
@@ -171,18 +180,33 @@ export function createCrmService(deps: {
   return {
     async createContact(input) {
       const contact = parseInput(createContactInputSchema, input);
-      return contacts.create({
-        ...contact,
-        ...movePipeline(NOT_IN_PIPELINE, contact),
-        ...planFollowUp(NO_FOLLOW_UP, contact),
-      });
+      const limits = await plans.limitsOf(contact.userId);
+      return contacts.create(
+        {
+          ...contact,
+          ...movePipeline(NOT_IN_PIPELINE, contact),
+          ...planFollowUp(NO_FOLLOW_UP, contact),
+        },
+        {
+          total: contactLimitOf(limits),
+          watched: contact.tags.includes(WATCHLIST_TAG) ? watchLimitOf(limits) : null,
+        },
+      );
     },
 
     async getContact(input) {
-      const { userId, contactId } = parseInput(getContactInputSchema, input);
+      const { userId, contactId, postPlatforms } = parseInput(getContactInputSchema, input);
       const [contact, recentPosts] = await Promise.all([
         contacts.find(userId, contactId),
-        posts.listFeed({ userId, contactId, after: null, limit: RECENT_POSTS }),
+        postPlatforms?.length === 0
+          ? []
+          : posts.listFeed({
+              userId,
+              contactId,
+              platforms: postPlatforms,
+              after: null,
+              limit: RECENT_POSTS,
+            }),
       ]);
       return { ...found(contact, contactId), recentPosts };
     },
@@ -193,16 +217,21 @@ export function createCrmService(deps: {
         throw new ValidationError('There is nothing to change');
       }
       assertNotFuture(changes.lastInteractionAt);
-      const updated = await contacts.update(userId, contactId, (current) => ({
-        ...changes,
-        ...movePipeline(current, changes),
-        ...planFollowUp(current, changes),
-      }));
+      const updated = await contacts.update(
+        userId,
+        contactId,
+        (current) => ({
+          ...changes,
+          ...movePipeline(current, changes),
+          ...planFollowUp(current, changes),
+        }),
+        changes.tags?.includes(WATCHLIST_TAG) ? await watchLimitFor(userId) : null,
+      );
       return found(updated, contactId);
     },
 
     async deleteContact(input) {
-      const { userId, contactId } = parseInput(getContactInputSchema, input);
+      const { userId, contactId } = parseInput(contactRefSchema, input);
       if (!(await contacts.delete(userId, contactId))) throw new NotFoundError('contact', contactId);
     },
 
@@ -217,7 +246,7 @@ export function createCrmService(deps: {
     },
 
     async completeFollowUp(input) {
-      const { userId, contactId } = parseInput(getContactInputSchema, input);
+      const { userId, contactId } = parseInput(contactRefSchema, input);
       const completed = await contacts.recordInteraction(userId, contactId, now().toISOString(), {
         completesFollowUp: true,
       });
@@ -282,6 +311,7 @@ export function createCrmService(deps: {
           added += 1;
           return [...tags, WATCHLIST_TAG];
         },
+        includeIds.length > 0 ? await watchLimitFor(userId) : null,
       );
       if (unknown !== null) throw new NotFoundError('contact', unknown);
       return { added, removed, inFeed: await contacts.count({ userId, tag: WATCHLIST_TAG }) };
@@ -297,6 +327,7 @@ export function createCrmService(deps: {
           displayName,
           notes: headline,
         })),
+        { total: contactLimitOf(await plans.limitsOf(userId)) },
       );
       return { ...result, skipped: result.skipped + duplicates, invalid, totalRows };
     },
@@ -313,6 +344,15 @@ export function createCrmService(deps: {
       const adapter = deps.adapters.get('x');
       if (!adapter.fetchFollowing) throw new AdapterError('x', 'X cannot be asked whom you follow');
 
+      const limits = await plans.limitsOf(userId);
+      await plans.assertUsable(account, limits);
+      const watchLimit = addToFeed ? watchLimitOf(limits) : null;
+      if (watchLimit) {
+        // Before X is asked, and paid: nothing could be done with the answer.
+        const watched = await contacts.count({ userId, tag: WATCHLIST_TAG });
+        if (watched + limit > watchLimit.max) throw watchLimit.exceeded();
+      }
+
       const at = now();
       const month = followingImportOf(account, at);
       if ((await usage.reserve(month, { wanted: 1, minimum: 1, cap: 1 })) === null) {
@@ -321,7 +361,7 @@ export function createCrmService(deps: {
         );
       }
       try {
-        const budget = createXBudget({ usage, account, limits: deps.quotas.xSpend, now });
+        const budget = createXBudget({ usage, account, limits: limits.xSpend, now });
         const following = await adapter.fetchFollowing(account, { limit, budget });
         // There was no money left to ask, so this was no import.
         if (following.budgetLimited && following.accounts.length === 0) await usage.release(month, 1);
@@ -332,12 +372,13 @@ export function createCrmService(deps: {
             displayName,
             notes: bio,
           })),
+          { total: contactLimitOf(limits), watched: watchLimit },
           addToFeed ? [WATCHLIST_TAG] : [],
         );
         return { ...result, budgetLimited: following.budgetLimited };
       } catch (error) {
         await usage.release(month, 1);
-        if (error instanceof AuthExpiredError) await accounts.setStatus(account.id, 'expired');
+        if (error instanceof AuthExpiredError) await accounts.setStatus(userId, account.id, 'expired');
         throw error;
       }
     },

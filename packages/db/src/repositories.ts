@@ -9,17 +9,21 @@ import {
   WATCHLIST_TAG,
   type AccountOverview,
   type AiBriefing,
+  type AppUser,
   type ConnectedAccount,
   type ContactFilter,
+  type ContactLimits,
   type ContactSummary,
   type CrmContact,
   type CrmContactHandle,
   type CursorPosition,
   type FeedFilter,
   type FeedPost,
+  type McpToken,
   type PlatformProfile,
   type Repositories,
   type StoredCredentials,
+  type Subscription,
   type ThreadComment,
   type UnifiedComment,
   type UnifiedPost,
@@ -48,26 +52,17 @@ import {
   type InferSelectModel,
   type SQL,
 } from 'drizzle-orm';
-import { alias, type PgColumn, type PgSelect } from 'drizzle-orm/pg-core';
-import type { CrmDatabase } from './client.js';
-import {
-  aiBriefings,
-  connectedAccounts,
-  crmContactHandles,
-  crmContacts,
-  metricSnapshots,
-  oauthStates,
-  platformProfileCache,
-  replyOutbox,
-  syncStates,
-  unifiedComments,
-  unifiedPosts,
-  usageLedger,
-} from './schema.js';
+import { alias, type PgColumn, type PgSelect, type PgTable } from 'drizzle-orm/pg-core';
+import { tablesOf, type CrmDatabase } from './client.js';
+import type { Tables } from './schema.js';
 
 /** In an upsert, Postgres leaves `xmax` at 0 only for rows it inserted. */
 const wasInserted = sql<boolean>`(xmax = 0)`;
 
+type Transaction = Parameters<Parameters<CrmDatabase['transaction']>[0]>[0];
+type Row<Name extends keyof Tables> = Tables[Name] extends PgTable
+  ? InferSelectModel<Tables[Name]>
+  : never;
 type Authored = Pick<UnifiedPost, 'platform' | 'authorHandle'>;
 
 function onlyContact([contact]: CrmContact[]): CrmContact {
@@ -91,7 +86,7 @@ function beyond(
   return sql`(${columns.timestamp}, ${columns.id}) ${operator} (${after.timestamp}::timestamptz, ${after.id}::uuid)`;
 }
 
-function toAccount(row: InferSelectModel<typeof connectedAccounts>): ConnectedAccount {
+function toAccount(row: Row<'connectedAccounts'>): ConnectedAccount {
   return {
     id: row.id,
     userId: row.userId,
@@ -110,13 +105,13 @@ const toCredentialColumns = (credentials: StoredCredentials) => ({
   tokenExpiresAt: credentials.tokenExpiresAt ? new Date(credentials.tokenExpiresAt) : null,
 });
 
-function toPost(row: InferSelectModel<typeof unifiedPosts>): UnifiedPost {
+function toPost(row: Row<'unifiedPosts'>): UnifiedPost {
   const { createdAt: _createdAt, lastTriagedAt: _lastTriagedAt, publishedAt, ...post } = row;
   return { ...post, publishedAt: publishedAt.toISOString() };
 }
 
 function toComment(row: {
-  comment: InferSelectModel<typeof unifiedComments>;
+  comment: Row<'unifiedComments'>;
   platform: UnifiedComment['platform'];
 }): UnifiedComment {
   const { createdAt: _createdAt, publishedAt, ...comment } = row.comment;
@@ -124,7 +119,7 @@ function toComment(row: {
 }
 
 /** Parsed, because the columns are nullable and JSON columns can hold anything. */
-const toBriefing = (row: InferSelectModel<typeof aiBriefings>): AiBriefing =>
+const toBriefing = (row: Row<'aiBriefings'>): AiBriefing =>
   aiBriefingSchema.parse({ ...row, createdAt: row.createdAt.toISOString() });
 
 /** Drizzle wraps driver errors, so look for Postgres's unique_violation down the cause chain. */
@@ -142,30 +137,116 @@ const toDate = (timestamp: string | null | undefined): Date | null | undefined =
 /** For `ilike`, with the text's own wildcards taken literally. */
 const containing = (text: string): string => `%${text.replace(/[\\%_]/g, '\\$&')}%`;
 
-const hasTag = (tag: string): SQL => sql`${tag} = any(${crmContacts.tags})`;
-
 const toUsageKey = ({ userId, meter, period, accountId = '' }: UsagePeriod) => ({
   userId,
   meter,
   scope: accountId,
   period,
 });
-const isUsage = (usage: UsagePeriod) => {
-  const { userId, meter, scope, period } = toUsageKey(usage);
-  return and(
-    eq(usageLedger.userId, userId),
-    eq(usageLedger.meter, meter),
-    eq(usageLedger.scope, scope),
-    eq(usageLedger.period, period),
-  );
-};
-
-function toProfile(row: InferSelectModel<typeof platformProfileCache>): PlatformProfile {
+function toProfile(row: Row<'platformProfileCache'>): PlatformProfile {
   const { platform: _platform, fetchedAt, ...profile } = row;
   return { ...profile, fetchedAt: fetchedAt.toISOString() };
 }
 
 export function createRepositories(db: CrmDatabase): Repositories {
+  const {
+    aiBriefings,
+    billingSubscriptions,
+    connectedAccounts,
+    crmContactHandles,
+    crmContacts,
+    mcpApiTokens,
+    metricSnapshots,
+    oauthStates,
+    platformProfileCache,
+    replyOutbox,
+    stripeWebhookEvents,
+    syncStates,
+    unifiedComments,
+    unifiedPosts,
+    usageLedger,
+    users,
+  } = tablesOf(db);
+
+  const hasTag = (tag: string): SQL => sql`${tag} = any(${crmContacts.tags})`;
+  const isUsage = (usage: UsagePeriod) => {
+    const { userId, meter, scope, period } = toUsageKey(usage);
+    return and(
+      eq(usageLedger.userId, userId),
+      eq(usageLedger.meter, meter),
+      eq(usageLedger.scope, scope),
+      eq(usageLedger.period, period),
+    );
+  };
+
+  const isAccount = (userId: string, accountId: string) =>
+    and(eq(connectedAccounts.id, accountId), eq(connectedAccounts.userId, userId));
+
+  /** For tables that only know the account, not whose it is. */
+  const ownAccounts = (userId: string) =>
+    db
+      .select({ id: connectedAccounts.id })
+      .from(connectedAccounts)
+      .where(eq(connectedAccounts.userId, userId));
+
+  /**
+   * Guards what is written under somebody's accounts or posts. Services only get here with
+   * things they looked up for this user, so if this throws, there is a bug.
+   */
+  async function assertOwn(
+    userId: string,
+    kind: 'accounts' | 'posts',
+    ids: readonly string[],
+  ): Promise<void> {
+    const wanted = [...new Set(ids)];
+    const owned =
+      kind === 'accounts'
+        ? await db.$count(
+            connectedAccounts,
+            and(eq(connectedAccounts.userId, userId), inArray(connectedAccounts.id, wanted)),
+          )
+        : await db.$count(
+            unifiedPosts,
+            and(
+              inArray(unifiedPosts.id, wanted),
+              inArray(unifiedPosts.connectedAccountId, ownAccounts(userId)),
+            ),
+          );
+    if (owned !== wanted.length) throw new Error(`Some of these ${kind} are not of this user`);
+  }
+
+  /**
+   * Lets nobody else who does this for the same user go on until the transaction ends. Adding
+   * rows that refer to the user does not have to wait.
+   */
+  const lockUser = (tx: Pick<CrmDatabase, 'select'>, userId: string) =>
+    tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('no key update');
+
+  /** A transaction that is undone if it adds more contacts than `limits` allow. */
+  function writingContacts<T>(
+    userId: string,
+    { total = null, watched = null }: ContactLimits,
+    write: (tx: Transaction) => Promise<T>,
+  ): Promise<T> {
+    const isOfUser = eq(crmContacts.userId, userId);
+    const limits = [
+      ...(total ? [{ ...total, counted: isOfUser }] : []),
+      ...(watched ? [{ ...watched, counted: and(isOfUser, hasTag(WATCHLIST_TAG)) }] : []),
+    ];
+    return db.transaction(async (tx) => {
+      if (limits.length === 0) return write(tx);
+      await lockUser(tx, userId);
+      const before: number[] = [];
+      for (const { counted } of limits) before.push(await tx.$count(crmContacts, counted));
+      const result = await write(tx);
+      for (const [index, { counted, max, exceeded }] of limits.entries()) {
+        const after = await tx.$count(crmContacts, counted);
+        if (after > (before[index] ?? 0) && after > max) throw exceeded();
+      }
+      return result;
+    });
+  }
+
   const selectComments = () =>
     db
       .select({ comment: getTableColumns(unifiedComments), platform: unifiedPosts.platform })
@@ -175,7 +256,7 @@ export function createRepositories(db: CrmDatabase): Repositories {
       .$dynamic();
 
   async function withHandles(
-    rows: InferSelectModel<typeof crmContacts>[],
+    rows: Row<'crmContacts'>[],
     source: Pick<CrmDatabase, 'select'> = db,
   ): Promise<CrmContact[]> {
     if (rows.length === 0) return [];
@@ -279,26 +360,35 @@ export function createRepositories(db: CrmDatabase): Repositories {
       .where(and(eq(incoming.postId, unifiedPosts.id), isUnanswered)),
   );
 
-  async function countUnanswered(postIds: readonly string[]): Promise<Map<string, number>> {
+  async function countUnanswered(
+    userId: string,
+    postIds: readonly string[],
+  ): Promise<Map<string, number>> {
     if (postIds.length === 0) return new Map();
     const rows = await db
       .select({ postId: incoming.postId, total: count() })
       .from(incoming)
       .innerJoin(unifiedPosts, eq(unifiedPosts.id, incoming.postId))
-      .where(and(inArray(incoming.postId, [...postIds]), isUnanswered))
+      .where(
+        and(
+          inArray(incoming.postId, [...postIds]),
+          inArray(unifiedPosts.connectedAccountId, ownAccounts(userId)),
+          isUnanswered,
+        ),
+      )
       .groupBy(incoming.postId);
     return new Map(rows.map((row) => [row.postId, row.total]));
   }
 
   async function toFeedPosts(
     userId: string,
-    rows: InferSelectModel<typeof unifiedPosts>[],
+    rows: Row<'unifiedPosts'>[],
   ): Promise<FeedPost[]> {
     if (rows.length === 0) return [];
     const ids = rows.map((row) => row.id);
     const [contactOf, unanswered, counts, snapshots] = await Promise.all([
       findAuthors(userId, rows),
-      countUnanswered(ids),
+      countUnanswered(userId, ids),
       db
         .select({ postId: unifiedComments.postId, total: count() })
         .from(unifiedComments)
@@ -367,6 +457,7 @@ export function createRepositories(db: CrmDatabase): Repositories {
     );
 
   const matchesContact = ({ userId, search, tag, anyTag, staleSince, ...filter }: ContactFilter) => {
+    const platforms = filter.searchHandlesOn && [...filter.searchHandlesOn];
     const term = search && containing(search);
     const handleTerm = search && containing(search.replace(/^@/, ''));
     return and(
@@ -383,6 +474,7 @@ export function createRepositories(db: CrmDatabase): Repositories {
                   and(
                     eq(crmContactHandles.contactId, crmContacts.id),
                     ilike(crmContactHandles.handle, handleTerm),
+                    platforms && inArray(crmContactHandles.platform, platforms),
                   ),
                 ),
             ),
@@ -465,7 +557,174 @@ export function createRepositories(db: CrmDatabase): Repositories {
     return match ? findContact(eq(crmContacts.id, match.contactId)) : null;
   }
 
+  const toUser = (row: Row<'users'>): AppUser => ({
+    id: row.id,
+    authUserId: row.authUserId,
+    trialEndsAt: row.trialEndsAt?.toISOString() ?? null,
+    customerId: row.stripeCustomerId,
+    mcpMetaConsent:
+      row.mcpMetaConsentGrantedAt && row.mcpMetaConsentVersion !== null
+        ? {
+            grantedAt: row.mcpMetaConsentGrantedAt.toISOString(),
+            version: row.mcpMetaConsentVersion,
+          }
+        : null,
+  });
+  const findUser = async (where: SQL): Promise<AppUser | null> => {
+    const [row] = await db.select().from(users).where(where);
+    return row ? toUser(row) : null;
+  };
+
+  const toMcpToken = (row: Row<'mcpApiTokens'>): McpToken => ({
+    id: row.id,
+    label: row.label,
+    prefix: row.prefix,
+    createdAt: row.createdAt.toISOString(),
+    revokedAt: row.revokedAt?.toISOString() ?? null,
+  });
+
   return {
+    users: {
+      find: (userId) => findUser(eq(users.id, userId)),
+
+      async provision(authUserId, trialEndsAt) {
+        const isThem = eq(users.authUserId, authUserId);
+        const known = await findUser(isThem);
+        if (known) return known;
+        await db
+          .insert(users)
+          .values({
+            authUserId,
+            email: `${authUserId}@ura.invalid`,
+            displayName: 'Ura user',
+            trialEndsAt: new Date(trialEndsAt),
+          })
+          // Another request of theirs was faster.
+          .onConflictDoNothing();
+        const added = await findUser(isThem);
+        if (!added) throw new Error('The user was not saved');
+        return added;
+      },
+
+      async setMcpMetaConsent(userId, consent) {
+        await db
+          .update(users)
+          .set({
+            mcpMetaConsentGrantedAt: consent && new Date(consent.grantedAt),
+            mcpMetaConsentVersion: consent && consent.version,
+          })
+          .where(eq(users.id, userId));
+      },
+    },
+
+    billing: {
+      async listSubscriptions(userId) {
+        const rows = await db
+          .select()
+          .from(billingSubscriptions)
+          .where(eq(billingSubscriptions.userId, userId))
+          .orderBy(desc(billingSubscriptions.createdAt), desc(billingSubscriptions.stripeSubscriptionId));
+        return rows.map(
+          (row): Subscription => ({
+            id: row.stripeSubscriptionId,
+            status: row.status,
+            plan: row.plan,
+            interval: row.interval,
+            addOns: { x_pack: row.xPacks, extra_whatsapp: row.extraWhatsappNumbers },
+            currentPeriodEnd: row.currentPeriodEnd?.toISOString() ?? null,
+            cancelsAt: row.cancelsAt?.toISOString() ?? null,
+          }),
+        );
+      },
+
+      async hasEvent(eventId) {
+        return (await db.$count(stripeWebhookEvents, eq(stripeWebhookEvents.id, eventId))) > 0;
+      },
+
+      handleEvent(event, update) {
+        return db.transaction(async (tx) => {
+          // Waits for another transaction with the same event, and then finds it there.
+          const [isNew] = await tx
+            .insert(stripeWebhookEvents)
+            .values(event)
+            .onConflictDoNothing()
+            .returning({ id: stripeWebhookEvents.id });
+          if (!isNew) return false;
+          if (!update) return true;
+          const { userId, customerId, subscription } = update;
+          const columns = {
+            stripeCustomerId: customerId,
+            status: subscription.status,
+            plan: subscription.plan,
+            interval: subscription.interval,
+            xPacks: subscription.addOns.x_pack,
+            extraWhatsappNumbers: subscription.addOns.extra_whatsapp,
+            currentPeriodEnd: toDate(subscription.currentPeriodEnd),
+            cancelsAt: toDate(subscription.cancelsAt),
+            observedAt: new Date(update.observedAt),
+          };
+          await tx
+            .insert(billingSubscriptions)
+            .values({ stripeSubscriptionId: subscription.id, userId, ...columns })
+            .onConflictDoUpdate({
+              target: billingSubscriptions.stripeSubscriptionId,
+              set: columns,
+              setWhere: and(
+                eq(billingSubscriptions.userId, userId),
+                lte(billingSubscriptions.observedAt, columns.observedAt),
+              ),
+            });
+          // The first one stays: the portal of one customer shows all of their subscriptions.
+          await tx
+            .update(users)
+            .set({ stripeCustomerId: customerId })
+            .where(and(eq(users.id, userId), isNull(users.stripeCustomerId)));
+          return true;
+        });
+      },
+    },
+
+    mcpTokens: {
+      create(token, max) {
+        return db.transaction(async (tx) => {
+          await lockUser(tx, token.userId);
+          const working = await tx.$count(
+            mcpApiTokens,
+            and(eq(mcpApiTokens.userId, token.userId), isNull(mcpApiTokens.revokedAt)),
+          );
+          if (working >= max) return null;
+          const [row] = await tx.insert(mcpApiTokens).values(token).returning();
+          return row ? toMcpToken(row) : null;
+        });
+      },
+
+      async list(userId) {
+        const rows = await db
+          .select()
+          .from(mcpApiTokens)
+          .where(eq(mcpApiTokens.userId, userId))
+          .orderBy(desc(mcpApiTokens.createdAt), desc(mcpApiTokens.id));
+        return rows.map(toMcpToken);
+      },
+
+      async revoke(userId, tokenId) {
+        const revoked = await db
+          .update(mcpApiTokens)
+          .set({ revokedAt: sql`coalesce(${mcpApiTokens.revokedAt}, now())` })
+          .where(and(eq(mcpApiTokens.id, tokenId), eq(mcpApiTokens.userId, userId)))
+          .returning({ id: mcpApiTokens.id });
+        return revoked.length > 0;
+      },
+
+      async findOwner(tokenHash) {
+        const [row] = await db
+          .select({ userId: mcpApiTokens.userId })
+          .from(mcpApiTokens)
+          .where(and(eq(mcpApiTokens.tokenHash, tokenHash), isNull(mcpApiTokens.revokedAt)));
+        return row?.userId ?? null;
+      },
+    },
+
     accounts: {
       async list(userId) {
         const rows = await db
@@ -482,11 +741,18 @@ export function createRepositories(db: CrmDatabase): Repositories {
         );
       },
 
-      async findCredentials(accountId) {
+      listOldestFirst: (userId) =>
+        db
+          .select({ id: connectedAccounts.id, platform: connectedAccounts.platform })
+          .from(connectedAccounts)
+          .where(eq(connectedAccounts.userId, userId))
+          .orderBy(asc(connectedAccounts.createdAt), asc(connectedAccounts.id)),
+
+      async findCredentials(userId, accountId) {
         const [row] = await db
           .select()
           .from(connectedAccounts)
-          .where(eq(connectedAccounts.id, accountId));
+          .where(isAccount(userId, accountId));
         if (!row?.encryptedAccessToken) return null;
         return {
           encryptedAccessToken: row.encryptedAccessToken,
@@ -495,46 +761,69 @@ export function createRepositories(db: CrmDatabase): Repositories {
         };
       },
 
-      async saveCredentials(accountId, credentials) {
+      async saveCredentials(userId, accountId, credentials) {
         await db
           .update(connectedAccounts)
           .set(toCredentialColumns(credentials))
-          .where(eq(connectedAccounts.id, accountId));
+          .where(isAccount(userId, accountId));
       },
 
-      async setStatus(accountId, status) {
+      async setStatus(userId, accountId, status) {
         await db
           .update(connectedAccounts)
           .set({ status })
-          .where(eq(connectedAccounts.id, accountId));
+          .where(isAccount(userId, accountId));
       },
 
-      async connect({ handle, displayName, ...account }, credentials) {
+      connect({ handle, displayName, ...account }, credentials, limits) {
         const columns = {
           handle,
           displayName,
           status: 'active' as const,
           ...toCredentialColumns(credentials),
         };
-        const saved = await db
-          .insert(connectedAccounts)
-          .values({ ...account, ...columns })
-          .onConflictDoUpdate({
-            target: [connectedAccounts.platform, connectedAccounts.platformAccountId],
-            set: columns,
-            setWhere: eq(connectedAccounts.userId, account.userId),
-          })
-          .returning({ id: connectedAccounts.id });
-        if (saved.length === 0) {
-          throw new ConflictError('Another user has already connected this account');
-        }
+        const { userId, platform, platformAccountId } = account;
+        return db.transaction(async (tx) => {
+          if (limits) {
+            await lockUser(tx, userId);
+            const owned = await tx
+              .select({
+                platform: connectedAccounts.platform,
+                platformAccountId: connectedAccounts.platformAccountId,
+              })
+              .from(connectedAccounts)
+              .where(eq(connectedAccounts.userId, userId));
+            const isNew = !owned.some(
+              (row) => row.platform === platform && row.platformAccountId === platformAccountId,
+            );
+            const onX = owned.filter((row) => row.platform === 'x').length;
+            const { connectedAccounts: max, xAccounts: maxOnX } = limits;
+            const isFull =
+              (max !== null && owned.length >= max) ||
+              (platform === 'x' && maxOnX !== null && onX >= maxOnX);
+            if (isNew && isFull) return false;
+          }
+          const saved = await tx
+            .insert(connectedAccounts)
+            .values({ ...account, ...columns })
+            .onConflictDoUpdate({
+              target: [connectedAccounts.platform, connectedAccounts.platformAccountId],
+              set: columns,
+              setWhere: eq(connectedAccounts.userId, userId),
+            })
+            .returning({ id: connectedAccounts.id });
+          if (saved.length === 0) {
+            throw new ConflictError('Another user has already connected this account');
+          }
+          return true;
+        });
       },
 
       async find(userId, accountId) {
         const [row] = await db
           .select()
           .from(connectedAccounts)
-          .where(and(eq(connectedAccounts.id, accountId), eq(connectedAccounts.userId, userId)));
+          .where(isAccount(userId, accountId));
         return row ? toAccount(row) : null;
       },
     },
@@ -640,8 +929,13 @@ export function createRepositories(db: CrmDatabase): Repositories {
         return post ?? null;
       },
 
-      async saveMany(posts) {
+      async saveMany(userId, posts) {
         if (posts.length === 0) return 0;
+        await assertOwn(
+          userId,
+          'accounts',
+          posts.map((post) => post.connectedAccountId),
+        );
         // Declared in order of closeness, so the smaller source is the closer one.
         const isCloser = sql`excluded.feed_source_type <= ${unifiedPosts.feedSourceType}`;
         const closer = (column: PgColumn, name: string) =>
@@ -669,8 +963,18 @@ export function createRepositories(db: CrmDatabase): Repositories {
         return rows.filter((row) => row.isNew).length;
       },
 
-      async saveMetrics(metrics) {
+      async saveMetrics(userId, metrics) {
         if (metrics.length === 0) return;
+        await assertOwn(
+          userId,
+          'accounts',
+          metrics.map((metric) => metric.connectedAccountId),
+        );
+        await assertOwn(
+          userId,
+          'posts',
+          metrics.flatMap(({ postId }) => (postId ? [postId] : [])),
+        );
         await db
           .insert(metricSnapshots)
           .values(
@@ -679,7 +983,7 @@ export function createRepositories(db: CrmDatabase): Repositories {
           .onConflictDoNothing();
       },
 
-      async latestCommentCounts(postIds) {
+      async latestCommentCounts(userId, postIds) {
         if (postIds.length === 0) return new Map();
         const rows = await db
           .selectDistinctOn([metricSnapshots.postId], {
@@ -687,14 +991,19 @@ export function createRepositories(db: CrmDatabase): Repositories {
             comments: metricSnapshots.comments,
           })
           .from(metricSnapshots)
-          .where(inArray(metricSnapshots.postId, [...postIds]))
+          .where(
+            and(
+              inArray(metricSnapshots.postId, [...postIds]),
+              inArray(metricSnapshots.connectedAccountId, ownAccounts(userId)),
+            ),
+          )
           .orderBy(metricSnapshots.postId, desc(metricSnapshots.capturedAt));
         return new Map(
           rows.flatMap(({ postId, comments }) => (postId ? [[postId, comments] as const] : [])),
         );
       },
 
-      async listOutdated({ accountId, publishedSince, countedBefore, limit }) {
+      async listOutdated({ userId, accountId, publishedSince, countedBefore, limit }) {
         const counted = db
           .select({ id: metricSnapshots.id })
           .from(metricSnapshots)
@@ -711,6 +1020,7 @@ export function createRepositories(db: CrmDatabase): Repositories {
           .where(
             and(
               eq(unifiedPosts.connectedAccountId, accountId),
+              inArray(unifiedPosts.connectedAccountId, ownAccounts(userId)),
               eq(unifiedPosts.feedSourceType, 'owned'),
               gte(unifiedPosts.publishedAt, new Date(publishedSince)),
               notExists(counted),
@@ -752,8 +1062,13 @@ export function createRepositories(db: CrmDatabase): Repositories {
         );
       },
 
-      async saveMany(comments) {
+      async saveMany(userId, comments) {
         if (comments.length === 0) return 0;
+        await assertOwn(
+          userId,
+          'posts',
+          comments.map((comment) => comment.postId),
+        );
         const batch = uniqueById(comments);
         const known = new Set(batch.map((comment) => comment.id));
         const missing = batch.flatMap(({ parentCommentId }) =>
@@ -791,9 +1106,9 @@ export function createRepositories(db: CrmDatabase): Repositories {
     },
 
     contacts: {
-      create({ handles, nextFollowUpAt, ...contact }) {
+      create({ handles, nextFollowUpAt, ...contact }, limits = {}) {
         return claimingHandles(contact, () => handles, () =>
-          db.transaction(async (tx) => {
+          writingContacts(contact.userId, limits, async (tx) => {
             const [row] = await tx
               .insert(crmContacts)
               .values({ ...contact, nextFollowUpAt: toDate(nextFollowUpAt) })
@@ -805,10 +1120,10 @@ export function createRepositories(db: CrmDatabase): Repositories {
         );
       },
 
-      update(userId, contactId, decide) {
+      update(userId, contactId, decide, watchLimit = null) {
         let claimed: readonly CrmContactHandle[] = [];
         return claimingHandles({ userId, contactId }, () => claimed, () =>
-          db.transaction(async (tx) => {
+          writingContacts(userId, { watched: watchLimit }, async (tx) => {
             const stored = await tx
               .select()
               .from(crmContacts)
@@ -839,38 +1154,40 @@ export function createRepositories(db: CrmDatabase): Repositories {
         );
       },
 
-      createMissing(contacts) {
-        return db.transaction(async (tx) => {
-          const keyOf = (item: { userId: string; platform: string; handle: string }) =>
-            `${item.userId}:${item.platform}:${item.handle}`;
+      createMissing(userId, contacts, limits = {}) {
+        return writingContacts(userId, limits, async (tx) => {
+          const keyOf = (item: CrmContactHandle) => `${item.platform}:${item.handle}`;
           const rows = contacts.map(({ handles, ...contact }) => ({
-            contact: { ...contact, id: crypto.randomUUID() },
-            handles: handles.map((handle) => ({ ...handle, userId: contact.userId })),
+            contact: { ...contact, userId, id: crypto.randomUUID() },
+            handles: handles.map((handle) => ({ ...handle, userId })),
           }));
           const wanted = rows.flatMap((row) => row.handles);
-          // Someone else's contacts, and namesakes on other platforms, do not matter.
-          const isWanted = [...new Set(wanted.map((item) => item.userId))].flatMap((userId) =>
-            [...new Set(wanted.map((item) => item.platform))].map((platform) => {
-              const handles = wanted.filter(
-                (item) => item.userId === userId && item.platform === platform,
-              );
-              return and(
-                eq(crmContactHandles.userId, userId),
-                eq(crmContactHandles.platform, platform),
-                inArray(crmContactHandles.handle, handles.map((item) => item.handle)),
-              );
-            }),
-          );
+          // Namesakes on other platforms do not matter.
+          const isWanted = [...new Set(wanted.map((item) => item.platform))].map((platform) => {
+            const handles = wanted.filter((item) => item.platform === platform);
+            return and(
+              eq(crmContactHandles.platform, platform),
+              inArray(crmContactHandles.handle, handles.map((item) => item.handle)),
+            );
+          });
           const stored =
             isWanted.length === 0
               ? []
               : await tx
                   .select()
                   .from(crmContactHandles)
-                  .where(or(...isWanted));
+                  .where(and(eq(crmContactHandles.userId, userId), or(...isWanted)));
           const taken = new Set(stored.map(keyOf));
-          const missing = rows.filter((row) => !row.handles.some((item) => taken.has(keyOf(item))));
-          if (missing.length === 0) return 0;
+          const unknown = rows.filter((row) => !row.handles.some((item) => taken.has(keyOf(item))));
+          if (unknown.length === 0) return { added: 0, overLimit: 0 };
+          let missing = unknown;
+          if (limits.total) {
+            const { max, exceeded } = limits.total;
+            const room = max - (await tx.$count(crmContacts, eq(crmContacts.userId, userId)));
+            if (room <= 0) throw exceeded();
+            missing = unknown.slice(0, room);
+          }
+          const overLimit = unknown.length - missing.length;
 
           await tx.insert(crmContacts).values(
             missing.map(({ contact }) => ({
@@ -881,7 +1198,7 @@ export function createRepositories(db: CrmDatabase): Repositories {
           const handles = missing.flatMap((row) =>
             row.handles.map((handle) => ({ ...handle, contactId: row.contact.id })),
           );
-          if (handles.length === 0) return missing.length;
+          if (handles.length === 0) return { added: missing.length, overLimit };
           const saved = await tx
             .insert(crmContactHandles)
             .values(handles)
@@ -896,14 +1213,14 @@ export function createRepositories(db: CrmDatabase): Repositories {
             const ids = beaten.map((row) => row.contact.id);
             await tx.delete(crmContacts).where(inArray(crmContacts.id, ids));
           }
-          return missing.length - beaten.length;
+          return { added: missing.length - beaten.length, overLimit };
         });
       },
 
-      async retag(userId, contactIds, decide) {
+      async retag(userId, contactIds, decide, watchLimit = null) {
         const ids = [...new Set(contactIds)];
         if (ids.length === 0) return null;
-        return db.transaction(async (tx) => {
+        return writingContacts(userId, { watched: watchLimit }, async (tx) => {
           const stored = await tx
             .select({
               id: crmContacts.id,
@@ -1009,7 +1326,13 @@ export function createRepositories(db: CrmDatabase): Repositories {
         return rows.map((row) => row.tag).sort();
       },
 
-      async listWatchedHandles(userId, platform) {
+      async listWatchedHandles(userId, platform, maxContacts = null) {
+        const first = db
+          .select({ id: crmContacts.id })
+          .from(crmContacts)
+          .where(and(eq(crmContacts.userId, userId), hasTag(WATCHLIST_TAG)))
+          .orderBy(asc(crmContacts.createdAt), asc(crmContacts.id))
+          .limit(maxContacts ?? 0);
         const rows = await db
           .select({ handle: crmContactHandles.handle })
           .from(crmContactHandles)
@@ -1019,6 +1342,7 @@ export function createRepositories(db: CrmDatabase): Repositories {
               eq(crmContactHandles.userId, userId),
               eq(crmContactHandles.platform, platform),
               hasTag(WATCHLIST_TAG),
+              maxContacts === null ? undefined : inArray(crmContacts.id, first),
             ),
           )
           .orderBy(asc(crmContactHandles.handle));
@@ -1098,7 +1422,7 @@ export function createRepositories(db: CrmDatabase): Repositories {
         return row?.id ?? null;
       },
 
-      async markSent(id, reply) {
+      async markSent(userId, id, reply) {
         await db
           .update(replyOutbox)
           .set({
@@ -1107,21 +1431,21 @@ export function createRepositories(db: CrmDatabase): Repositories {
             platformCommentId: reply.platformCommentId,
             updatedAt: sql`now()`,
           })
-          .where(eq(replyOutbox.id, id));
+          .where(and(eq(replyOutbox.id, id), eq(replyOutbox.userId, userId)));
       },
 
-      async markCompleted(id) {
+      async markCompleted(userId, id) {
         await db
           .update(replyOutbox)
           .set({ status: 'completed', updatedAt: sql`now()` })
-          .where(eq(replyOutbox.id, id));
+          .where(and(eq(replyOutbox.id, id), eq(replyOutbox.userId, userId)));
       },
 
-      async markFailed(id, errorCode) {
+      async markFailed(userId, id, errorCode) {
         await db
           .update(replyOutbox)
           .set({ status: 'failed', errorCode, updatedAt: sql`now()` })
-          .where(eq(replyOutbox.id, id));
+          .where(and(eq(replyOutbox.id, id), eq(replyOutbox.userId, userId)));
       },
     },
 
@@ -1238,15 +1562,21 @@ export function createRepositories(db: CrmDatabase): Repositories {
     },
 
     syncStates: {
-      async find(accountId) {
+      async find(userId, accountId) {
         const [row] = await db
           .select({ newestPostIds: syncStates.newestPostIds })
           .from(syncStates)
-          .where(eq(syncStates.connectedAccountId, accountId));
+          .where(
+            and(
+              eq(syncStates.connectedAccountId, accountId),
+              inArray(syncStates.connectedAccountId, ownAccounts(userId)),
+            ),
+          );
         return row ?? null;
       },
 
-      async save(accountId, { at, ...state }) {
+      async save(userId, accountId, { at, ...state }) {
+        await assertOwn(userId, 'accounts', [accountId]);
         const columns = { ...state, lastSyncedAt: new Date(at) };
         await db
           .insert(syncStates)

@@ -2,6 +2,7 @@ import {
   accountOverviewSchema,
   aiBriefingSchema,
   apiErrorSchema,
+  billingStatusSchema,
   briefingPageSchema,
   capabilitiesSchema,
   commentThreadSchema,
@@ -11,12 +12,14 @@ import {
   feedPageSchema,
   feedPostSchema,
   feedSelectionResultSchema,
+  mcpConsentSchema,
   repurposeResultSchema,
   syncReportSchema,
   unifiedCommentSchema,
   usageOverviewSchema,
   type AccountOverview,
   type AiBriefing,
+  type BillingStatus,
   type Capabilities,
   type CommentThread,
   type ContactDetail,
@@ -27,6 +30,7 @@ import {
   type FeedPost,
   type FeedSelectionResult,
   type FeedSourceType,
+  type McpConsent,
   type Page,
   type PipelineStage,
   type PipelineTrack,
@@ -39,6 +43,7 @@ import {
   type UsageOverview,
 } from '@social-crm/core/client';
 import { z } from 'zod';
+import { getAccessToken, needsLogin, renewAccessToken } from './auth';
 import { getSettings } from './settings';
 
 const TIMEOUT_MS = 15_000;
@@ -83,7 +88,7 @@ async function request<Schema extends z.ZodType>(
   schema: Schema,
   { method, body, headers, signal, timeoutMs = TIMEOUT_MS }: RequestOptions = {},
 ): Promise<z.output<Schema>> {
-  const { baseUrl, token } = getSettings();
+  const { baseUrl, token: installationToken } = getSettings();
   // React Native has neither AbortSignal.timeout() nor AbortSignal.any().
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -94,16 +99,24 @@ async function request<Schema extends z.ZodType>(
   let response: Response;
   let content: unknown;
   try {
-    response = await fetch(`${baseUrl}${path}`, {
-      method: method ?? 'GET',
-      headers: {
-        ...(token && { authorization: `Bearer ${token}` }),
-        ...(body && { 'content-type': 'application/json' }),
-        ...headers,
-      },
-      ...(body && { body: JSON.stringify(body) }),
-      signal: controller.signal,
-    });
+    const send = (token: string | null) =>
+      fetch(`${baseUrl}${path}`, {
+        method: method ?? 'GET',
+        headers: {
+          ...(token && { authorization: `Bearer ${token}` }),
+          ...(body && { 'content-type': 'application/json' }),
+          ...headers,
+        },
+        ...(body && { body: JSON.stringify(body) }),
+        signal: controller.signal,
+      });
+    const token = needsLogin() ? await getAccessToken() : installationToken;
+    response = await send(token);
+    if (response.status === 401 && needsLogin() && token) {
+      // Refused before anything was done, so this can be sent again, whatever it is.
+      const renewed = await renewAccessToken();
+      if (renewed) response = await send(renewed);
+    }
     content = await response.json().catch(() => null);
     // Cut off while reading: what arrived says nothing.
     if (controller.signal.aborted) throw new Error('Aborted');
@@ -141,6 +154,19 @@ async function request<Schema extends z.ZodType>(
 
 const post = <Schema extends z.ZodType>(path: string, schema: Schema, body: object = {}, timeoutMs?: number) =>
   request(path, schema, { method: 'POST', body, ...(timeoutMs && { timeoutMs }) });
+
+export const fetchBilling = (signal?: AbortSignal): Promise<BillingStatus> =>
+  request('/api/billing/status', billingStatusSchema, { signal });
+
+export const fetchMcpConsent = (signal?: AbortSignal): Promise<McpConsent> =>
+  request('/api/mcp/consent', mcpConsentSchema, { signal });
+/** With the version that the user was shown, or `null` to take their consent back. */
+export const setMcpConsent = (version: string | null): Promise<McpConsent> =>
+  post(
+    '/api/mcp/consent',
+    mcpConsentSchema,
+    version === null ? { granted: false } : { granted: true, version },
+  );
 
 const query = (params: Record<string, string | number | true | null>): string =>
   Object.entries(params)

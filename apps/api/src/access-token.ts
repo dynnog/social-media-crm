@@ -21,11 +21,15 @@ export const strongTokenSchema = (error?: string) =>
 
 const digest = (text: string): Buffer => createHash('sha256').update(text).digest();
 
+/** The token in an `Authorization: Bearer <token>` header, if it has one. */
+export const bearerTokenOf = (authorization: string | undefined): string | undefined =>
+  /^Bearer (\S+)$/i.exec(authorization ?? '')?.[1];
+
 /** Checks `Authorization: Bearer <token>` headers. */
 export function createBearerCheck(expected: string): (authorization: string | undefined) => boolean {
   const expectedDigest = digest(expected);
   return (authorization) => {
-    const token = /^Bearer (\S+)$/i.exec(authorization ?? '')?.[1];
+    const token = bearerTokenOf(authorization);
     // Digests have the same length, so the time taken says nothing about the token.
     return token !== undefined && timingSafeEqual(digest(token), expectedDigest);
   };

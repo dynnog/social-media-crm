@@ -41,7 +41,7 @@ beforeEach(async () => {
   repositories = createRepositories(connection.db);
   x = new MockXAdapter({ now: () => new Date() });
   publish = vi.spyOn(x, 'postReply');
-  await repositories.accounts.setStatus(account.id, 'active');
+  await repositories.accounts.setStatus(SEED_USER_ID, account.id, 'active');
   const { items } = await start().feed.listFeed({
     userId: SEED_USER_ID,
     connectedAccountIds: [account.id],

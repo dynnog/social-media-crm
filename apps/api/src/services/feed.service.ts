@@ -1,11 +1,13 @@
 import {
   decodeCursor,
+  getPostInputSchema,
   listFeedInputSchema,
   NotFoundError,
   toPage,
   triagePostInputSchema,
   type FeedPage,
   type FeedPost,
+  type GetPostInput,
   type ListFeedInput,
   type PostRepository,
   type TriagePostInput,
@@ -23,6 +25,9 @@ export interface FeedService {
    * counts as one is described at `FeedPost.unansweredCount`.
    */
   listFeed(input: ListFeedInput): Promise<FeedPage>;
+
+  /** Rejects with `NotFoundError` if the user has no such post. */
+  getPost(input: GetPostInput): Promise<FeedPost>;
 
   /**
    * Marks the post's comments as handled without replying, so that it no longer needs a
@@ -53,6 +58,13 @@ export function createFeedService(deps: {
       ]);
       const page = toPage(rows, limit, (post) => ({ timestamp: post.publishedAt, id: post.id }));
       return { ...page, needsReplyCount };
+    },
+
+    async getPost(input) {
+      const { userId, postId } = parseInput(getPostInputSchema, input);
+      const post = await deps.posts.findFeedPost(userId, postId);
+      if (!post) throw new NotFoundError('post', postId);
+      return post;
     },
 
     async triagePost(input) {

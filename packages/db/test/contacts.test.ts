@@ -28,6 +28,7 @@ import {
 } from '../src/index.js';
 
 const USER = stableId('user', 'contacts-test');
+const NONE = { added: 0, overLimit: 0 };
 const MISSING = stableId('contact', 'missing');
 const EARLY = '2026-03-01T00:00:00.000Z';
 const LATE = '2026-05-01T00:00:00.000Z';
@@ -366,8 +367,7 @@ describe('LinkedIn handles', () => {
 });
 
 describe('adding many contacts', () => {
-  const person = (displayName: string, handles: CrmContactHandle[]): NewContact => ({
-    userId: USER,
+  const person = (displayName: string, handles: CrmContactHandle[]): Omit<NewContact, 'userId'> => ({
     displayName,
     notes: '',
     tags: [],
@@ -380,16 +380,16 @@ describe('adding many contacts', () => {
   it('leaves out those with a handle in use, and changes nobody', async () => {
     const known = await add('Known', { handles: [x('known')], notes: 'Mine' });
     const list = [person('New', [x('new')]), person('Renamed', [x('known')]), person('No handle', [])];
-    expect(await contacts.createMissing(list)).toBe(2);
+    expect(await contacts.createMissing(USER, list)).toEqual({ added: 2, overLimit: 0 });
     expect((await names({})).sort()).toEqual(['Known', 'New', 'No handle']);
     expect(await contacts.find(USER, known.id)).toEqual(known);
-    expect(await contacts.createMissing(list.slice(0, 2))).toBe(0);
-    expect(await contacts.createMissing([])).toBe(0);
+    expect(await contacts.createMissing(USER, list.slice(0, 2))).toEqual(NONE);
+    expect(await contacts.createMissing(USER, [])).toEqual(NONE);
   });
 
   it('does not mind who else tracks the same person', async () => {
     // The demo user has this one.
-    expect(await contacts.createMissing([person('Maya', [x('mayamakes')])])).toBe(1);
+    expect(await contacts.createMissing(USER, [person('Maya', [x('mayamakes')])])).toMatchObject({ added: 1 });
   });
 
   it('asks the database only for the same handles of the same user and platform', async () => {
@@ -406,10 +406,10 @@ describe('adding many contacts', () => {
     // The demo user has her on X, not on LinkedIn.
     const maya: CrmContactHandle = { platform: 'linkedin', handle: 'mayamakes' };
     const list = [
-      { ...person('Maya', [x('mayamakes')]), userId: SEED_USER_ID },
-      { ...person('Namesake', [maya, x('namesake')]), userId: SEED_USER_ID },
+      person('Maya', [x('mayamakes')]),
+      person('Namesake', [maya, x('namesake')]),
     ];
-    expect(await repository.createMissing(list)).toBe(1);
+    expect(await repository.createMissing(SEED_USER_ID, list)).toMatchObject({ added: 1 });
     expect((await repository.findByHandle(SEED_USER_ID, maya))?.displayName).toBe('Namesake');
     const lookup = statements.find(({ text }) => text.startsWith('select'));
     expect(lookup?.text).toMatch(/"user_id" = .+"platform" = .+"handle" in/);
@@ -421,8 +421,8 @@ describe('adding many contacts', () => {
 
   it('handles as many as an import may have', async () => {
     const many = Array.from({ length: 2_000 }, (_, index) => person(`P${index}`, [x(`p${index}`)]));
-    expect(await contacts.createMissing(many)).toBe(2_000);
-    expect(await contacts.createMissing(many)).toBe(0);
+    expect(await contacts.createMissing(USER, many)).toMatchObject({ added: 2_000 });
+    expect(await contacts.createMissing(USER, many)).toEqual(NONE);
     expect(await contacts.count({ userId: USER })).toBe(2_000);
   });
 });

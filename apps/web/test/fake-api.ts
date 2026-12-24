@@ -3,17 +3,21 @@ import {
   finishDraft,
   HandleTakenError,
   manualReplyUrl,
+  MCP_META_CONSENT_VERSION,
   MockAiProvider,
   movePipeline,
   parseLinkedInConnections,
+  NO_ADD_ONS,
   NOT_IN_PIPELINE,
   replyCapabilityFor,
   repurposeInputSchema,
+  resolvePlan,
   stableId,
   ValidationError,
   WATCHLIST_TAG,
   type AccountOverview,
   type AiBriefing,
+  type BillingStatus,
   type Capabilities,
   type CommentThread,
   type ConnectedAccount,
@@ -25,7 +29,10 @@ import {
   type FeedPage,
   type FeedPost,
   type FeedSourceType,
+  type McpConsent,
+  type McpToken,
   type Platform,
+  type Subscription,
   type SyncReport,
   type UnifiedComment,
   type UsageOverview,
@@ -153,9 +160,46 @@ const MOCK_CAPABILITIES: Capabilities = {
 };
 
 /** Nothing is used up. */
+const PERSONAL: BillingStatus = {
+  plan: null,
+  trialEndsAt: null,
+  subscriptions: [],
+  provider: 'mock',
+  portalAvailable: false,
+};
+/** Somebody with this much left of their trial, and with these subscriptions. */
+export const makeBilling = (
+  trialDays: number,
+  subscriptions: Partial<Subscription>[] = [],
+): BillingStatus => {
+  const trialEndsAt = new Date(Date.now() + trialDays * 86_400_000).toISOString();
+  const all = subscriptions.map(
+    (item, index): Subscription => ({
+      id: `sub_${index}`,
+      status: 'active',
+      plan: 'creator',
+      interval: 'month',
+      addOns: NO_ADD_ONS,
+      currentPeriodEnd: null,
+      cancelsAt: null,
+      ...item,
+    }),
+  );
+  return {
+    plan: resolvePlan({ trialEndsAt, subscriptions: all, now: new Date() }),
+    trialEndsAt,
+    subscriptions: all,
+    provider: 'stripe',
+    portalAvailable: all.length > 0,
+  };
+};
+
 export const makeUsage = (overrides: Partial<UsageOverview> = {}): UsageOverview => ({
   monthEndsAt: '2026-02-01T00:00:00.000Z',
   x: { accounts: [], capCents: 500, watched: 0, watchedLimit: 25, replyLinksAllowed: false },
+  connectedAccounts: { limit: null, used: 0 },
+  contacts: { limit: null, used: 0 },
+  watchedContacts: { limit: null, used: 0 },
   manualBriefings: { limit: 1, left: 1 },
   aiDrafts: { limit: 100, left: 100 },
   ...overrides,
@@ -190,10 +234,19 @@ export function installFakeApi(data: {
   briefings?: AiBriefing[];
   capabilities?: Capabilities;
   usage?: UsageOverview;
+  /** A personal installation, if left out. */
+  billing?: BillingStatus;
 }) {
   const comments = [...(data.comments ?? [])];
   let contacts = [...(data.contacts ?? [])];
   let briefings = [...(data.briefings ?? [])];
+  let tokens: McpToken[] = [];
+  let consent: McpConsent = {
+    isGranted: false,
+    grantedAt: null,
+    version: null,
+    currentVersion: MCP_META_CONSENT_VERSION,
+  };
   const requests: { method: string; url: URL; body: unknown; headers: Headers }[] = [];
   const overrides: { path: RegExp; handler: Handler }[] = [];
 
@@ -311,6 +364,41 @@ export function installFakeApi(data: {
   };
 
   const respond = async (url: URL, method: string, body: unknown): Promise<Response> => {
+    if (url.pathname === '/api/billing/status') {
+      return Response.json(data.billing ?? PERSONAL);
+    }
+    if (url.pathname === '/api/billing/checkout' || url.pathname === '/api/billing/portal') {
+      return Response.json({ url: 'https://checkout.stripe.com/c/1' });
+    }
+    if (url.pathname === '/api/mcp/tokens') {
+      if (method === 'GET') return Response.json({ items: tokens });
+      const token: McpToken = {
+        id: stableId('contact', 'token', String(tokens.length)),
+        label: (body as { label: string }).label,
+        prefix: 'ucrm_mcp_abcd',
+        createdAt: '2026-01-15T12:00:00.000Z',
+        revokedAt: null,
+      };
+      tokens = [token, ...tokens];
+      return Response.json({ ...token, token: 'ucrm_mcp_abcdefgh' }, { status: 201 });
+    }
+    if (url.pathname.startsWith('/api/mcp/tokens/') && method === 'DELETE') {
+      const revokedAt = new Date().toISOString();
+      tokens = tokens.map((item) => (url.pathname.endsWith(item.id) ? { ...item, revokedAt } : item));
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname === '/api/mcp/consent') {
+      if (method === 'POST') {
+        const { granted, version } = body as { granted: boolean; version?: string };
+        consent = {
+          ...consent,
+          isGranted: granted,
+          grantedAt: granted ? '2026-01-15T12:00:00.000Z' : null,
+          version: granted ? (version ?? null) : null,
+        };
+      }
+      return Response.json(consent);
+    }
     if (url.pathname === '/api/briefings') {
       const start = Number(url.searchParams.get('cursor') ?? 0);
       const end = start + Number(url.searchParams.get('limit'));
@@ -375,7 +463,7 @@ export function installFakeApi(data: {
           ...contacts,
         ];
         const skipped = connections.length - added.length + duplicates;
-        return Response.json({ imported: added.length, skipped, ...counts });
+        return Response.json({ imported: added.length, skipped, overLimit: 0, ...counts });
       } catch (error) {
         if (error instanceof ValidationError) return apiError(400, error.code, error.message);
         throw error;
@@ -383,7 +471,7 @@ export function installFakeApi(data: {
     }
     if (url.pathname === '/api/contacts/import/x-following') {
       const { limit } = body as { limit: number };
-      return Response.json({ imported: limit, skipped: 1, budgetLimited: false });
+      return Response.json({ imported: limit, skipped: 1, overLimit: 0, budgetLimited: false });
     }
     if (url.pathname.startsWith('/api/contacts')) {
       const [contactId, resource] = url.pathname.split('/').slice(3);

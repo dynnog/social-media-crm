@@ -19,19 +19,30 @@ import {
 } from '@social-crm/core';
 import type { CredentialStore } from './credential-store.js';
 import { parseInput } from './parse-input.js';
+import { accountLimitError, type PlanService } from './plan.service.js';
 
 const LOGIN_LIFETIME_MS = 10 * 60_000;
 
+export interface OAuthResult {
+  connectedAccountIds: string[];
+  /** How many were left out, because the user's plan has no room for them. */
+  leftOut: number;
+}
+
 export interface OAuthService {
   capabilities(): Capabilities;
-  /** Begins a login. Send the user to `url`. */
+  /**
+   * Begins a login. Send the user to `url`. Rejects with `PlanLimitError` if the user's plan has
+   * no room for another account, unless there is one that the login could renew.
+   */
   start(input: StartOAuthInput): Promise<{ url: string }>;
   /**
    * Finishes a login and stores the accounts it granted, with encrypted tokens.
    * Rejects with `OAuthStateError` unless `start` issued this `state` within the last
-   * ten minutes and it has not been used. Returns no accounts if the user declined.
+   * ten minutes to the same user and it has not been used. Returns no accounts if the user
+   * declined. If the plan has room for only some of the new accounts, it takes the first ones.
    */
-  complete(input: CompleteOAuthInput): Promise<{ connectedAccountIds: string[] }>;
+  complete(input: CompleteOAuthInput): Promise<OAuthResult>;
 }
 
 /** What only live mode has. */
@@ -46,6 +57,7 @@ export function createOAuthService(deps: {
   accounts: AccountRepository;
   oauthStates: OAuthStateRepository;
   live: LiveOAuth | null;
+  plans: PlanService;
   now: () => Date;
 }): OAuthService {
   const { live } = deps;
@@ -58,6 +70,19 @@ export function createOAuthService(deps: {
     return { ...live, provider };
   };
 
+  /** Found out now rather than after the user has been to the platform and back. */
+  async function assertRoom(userId: string, provider: OAuthProvider): Promise<void> {
+    const limits = await deps.plans.limitsOf(userId);
+    if (!limits.plan) return;
+    const accounts = await deps.accounts.list(userId);
+    if (accounts.some(({ platform }) => provider.platforms.includes(platform))) return;
+    const isFull = limits.connectedAccounts !== null && accounts.length >= limits.connectedAccounts;
+    const [platform = 'instagram'] = provider.platforms;
+    if (isFull || (platform === 'x' && limits.xAccounts === 0)) {
+      throw accountLimitError(limits, platform);
+    }
+  }
+
   return {
     capabilities: () => ({
       ...deps.settings,
@@ -67,6 +92,7 @@ export function createOAuthService(deps: {
     async start(input) {
       const { userId, provider: name } = parseInput(startOAuthInputSchema, input);
       const { provider, vault } = requireProvider(name);
+      await assertRoom(userId, provider);
       const state = createState();
       const stateHash = await hashState(state);
       const { codeVerifier, codeChallenge } = await createPkce();
@@ -96,7 +122,7 @@ export function createOAuthService(deps: {
       ) {
         throw new OAuthStateError();
       }
-      if (!code) return { connectedAccountIds: [] };
+      if (!code) return { connectedAccountIds: [], leftOut: 0 };
 
       const codeVerifier = await vault.decrypt(
         login.encryptedCodeVerifier,
@@ -108,16 +134,26 @@ export function createOAuthService(deps: {
           'No accounts were shared. Choose at least one Facebook Page when connecting.',
         );
       }
+      const limits = await deps.plans.limitsOf(userId);
       const connectedAccountIds: string[] = [];
-      for (const { tokens, ...account } of granted) {
-        const id = stableId('account', account.platform, account.platformAccountId);
-        await deps.accounts.connect(
-          { ...account, id, userId },
+      const leftOut: string[] = [];
+      for (const { tokens, ...granting } of granted) {
+        const account = {
+          ...granting,
+          id: stableId('account', granting.platform, granting.platformAccountId),
+          userId,
+        };
+        const isConnected = await deps.accounts.connect(
+          account,
           await credentials.seal(account, tokens),
+          limits.plan ? limits : undefined,
         );
-        connectedAccountIds.push(id);
+        if (isConnected) connectedAccountIds.push(account.id);
+        else leftOut.push(account.platform);
       }
-      return { connectedAccountIds };
+      const [platform] = leftOut;
+      if (platform && connectedAccountIds.length === 0) throw accountLimitError(limits, platform);
+      return { connectedAccountIds, leftOut: leftOut.length };
     },
   };
 }

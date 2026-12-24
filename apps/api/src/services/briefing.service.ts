@@ -7,8 +7,10 @@ import {
   groundBriefing,
   listBriefingsInputSchema,
   NotFoundError,
+  PlanLimitError,
   QuotaExceededError,
   repurposeInputSchema,
+  tiersWith,
   toPage,
   ValidationError,
   type AccountRepository,
@@ -30,10 +32,10 @@ import {
   type UsagePeriod,
   type UsageRepository,
 } from '@social-crm/core';
-import type { Quotas } from '../quotas.js';
 import { assembleContext, assemblePerformance } from './briefing-context.js';
 import { parseInput } from './parse-input.js';
 import { localClock, monthOf, nextMonthDate } from './periods.js';
+import { planOrThrow, TIER_NAMES, type PlanService, type UserLimits } from './plan.service.js';
 
 export interface BriefingSchedule {
   enabled: boolean;
@@ -48,8 +50,8 @@ export interface BriefingSchedule {
  * the platforms, so nothing here can publish anything.
  *
  * Methods that generate reject with `AiProviderError` if the provider fails, saving nothing,
- * and with `QuotaExceededError` before asking it if the user has reached a limit. An attempt
- * that fails does not count towards that.
+ * and with `QuotaExceededError` before asking it if the user has reached a limit, or with
+ * `PlanLimitError` if their plan does not include it. An attempt that fails does not count.
  */
 export interface BriefingService {
   /**
@@ -58,7 +60,7 @@ export interface BriefingService {
    */
   generateBriefing(input: GenerateBriefingInput): Promise<AiBriefing>;
   /**
-   * Writes today's morning briefing, unless it is too early or already there. Safe to call
+   * Writes today's morning briefing, unless it is too early, already there or not in the plan. Safe to call
    * at any time and as often as you like. Returns the briefing if it wrote one.
    */
   generateScheduledBriefing(input: GenerateBriefingInput): Promise<AiBriefing | null>;
@@ -81,12 +83,26 @@ export function createBriefingService(deps: {
   briefings: BriefingRepository;
   ai: AiProvider;
   usage: UsageRepository;
-  quotas: Pick<Quotas, 'manualBriefingsPerDay' | 'aiDraftsPerMonth'>;
+  plans: PlanService;
   schedule: BriefingSchedule;
   now: () => Date;
 }): BriefingService {
-  const { accounts, posts, briefings, ai, usage, quotas, schedule, now } = deps;
+  const { accounts, posts, briefings, ai, usage, plans, schedule, now } = deps;
   const generating = new Set<string>();
+
+  /** For what a plan does not have at all, where waiting for tomorrow would not help. */
+  function notInPlan(limits: UserLimits, feature: 'briefings' | 'ai_drafts'): PlanLimitError {
+    const { tier } = planOrThrow(limits);
+    const name = feature === 'briefings' ? 'new AI briefings' : 'AI drafts';
+    return new PlanLimitError(
+      `The ${TIER_NAMES[tier]} plan does not include ${name}. Those you have stay here.`,
+      feature,
+      tier,
+      tiersWith(tier, (plan) =>
+        feature === 'briefings' ? plan.manualBriefingsPerDay > 0 : plan.aiDraftsPerMonth > 0,
+      ),
+    );
+  }
 
   /** Counts `amount` before `work` starts, all or nothing, and takes it back if that fails. */
   async function countedAs<T>(
@@ -112,7 +128,9 @@ export function createBriefingService(deps: {
     generating.add(userId);
     try {
       if (kind === 'scheduled_morning') return await write(userId, kind, at);
-      const cap = quotas.manualBriefingsPerDay;
+      const limits = await plans.limitsOf(userId);
+      const cap = limits.manualBriefingsPerDay;
+      if (cap === 0 && limits.plan) throw notInPlan(limits, 'briefings');
       return await countedAs(
         { userId, meter: 'manual_briefing', period: localClock(at, schedule.timeZone).date },
         1,
@@ -186,6 +204,7 @@ export function createBriefingService(deps: {
       const { date, hour } = localClock(at, schedule.timeZone);
       // Checked before writing, so that a restart does not pay for a briefing it cannot save.
       if (hour < schedule.hour || (await briefings.hasScheduled(userId, date))) return null;
+      if (!(await plans.limitsOf(userId)).morningBriefing) return null;
       return generate(userId, 'scheduled_morning', at);
     },
 
@@ -219,7 +238,9 @@ export function createBriefingService(deps: {
         callToAction: callToAction || null,
       };
       const at = now();
-      const cap = quotas.aiDraftsPerMonth;
+      const limits = await plans.limitsOf(userId);
+      const cap = limits.aiDraftsPerMonth;
+      if (cap === 0 && limits.plan) throw notInPlan(limits, 'ai_drafts');
       const drafts = await countedAs(
         { userId, meter: 'ai_draft', period: monthOf(at) },
         targetPlatforms.length,
